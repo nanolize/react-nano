@@ -1,74 +1,38 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
 import {
   getInstanceFromNode,
   getFiberCurrentPropsFromNode,
 } from '../client/ReactDOMComponentTree';
-
 import {restoreControlledState} from 'react-dom-bindings/src/client/ReactDOMComponent';
 
-// Use to restore controlled state after a change event has fired.
+let pendingTargets = null;
 
-let restoreTarget = null;
-let restoreQueue = null;
-
-function restoreStateOfTarget(target: Node) {
-  // We perform this translation at the end of the event loop so that we
-  // always receive the correct fiber here
-  const internalInstance = getInstanceFromNode(target);
-  if (!internalInstance) {
-    // Unmounted
-    return;
-  }
-
-  const stateNode = internalInstance.stateNode;
-  // Guard against Fiber being unmounted.
-  if (stateNode) {
-    const props = getFiberCurrentPropsFromNode(stateNode);
-    restoreControlledState(
-      internalInstance.stateNode,
-      internalInstance.type,
-      props,
-    );
-  }
-}
-
-export function enqueueStateRestore(target: Node): void {
-  if (restoreTarget) {
-    if (restoreQueue) {
-      restoreQueue.push(target);
-    } else {
-      restoreQueue = [target];
-    }
+export function enqueueStateRestore(target) {
+  if (pendingTargets === null) {
+    pendingTargets = [target];
   } else {
-    restoreTarget = target;
+    pendingTargets.push(target);
   }
 }
 
-export function needsStateRestore(): boolean {
-  return restoreTarget !== null || restoreQueue !== null;
+export function needsStateRestore() {
+  return pendingTargets !== null;
 }
 
 export function restoreStateIfNeeded() {
-  if (!restoreTarget) {
+  const targets = pendingTargets;
+  if (targets === null) {
     return;
   }
-  const target = restoreTarget;
-  const queuedTargets = restoreQueue;
-  restoreTarget = null;
-  restoreQueue = null;
-
-  restoreStateOfTarget(target);
-  if (queuedTargets) {
-    for (let i = 0; i < queuedTargets.length; i++) {
-      restoreStateOfTarget(queuedTargets[i]);
+  pendingTargets = null;
+  for (let i = 0; i < targets.length; i++) {
+    const fiber = getInstanceFromNode(targets[i]);
+    const node = fiber && fiber.stateNode;
+    if (node) {
+      restoreControlledState(
+        node,
+        fiber.type,
+        getFiberCurrentPropsFromNode(node),
+      );
     }
   }
 }

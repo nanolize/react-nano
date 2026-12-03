@@ -1,22 +1,3 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {EventPriority} from 'react-reconciler/src/ReactEventPriorities';
-import type {AnyNativeEvent} from '../events/PluginModuleType';
-import type {Fiber, FiberRoot} from 'react-reconciler/src/ReactInternalTypes';
-import type {
-  Container,
-  ActivityInstance,
-  SuspenseInstance,
-} from '../client/ReactFiberConfigDOM';
-import type {DOMEventName} from '../events/DOMEventNames';
-
 import {
   isDiscreteEventThatRequiresHydration,
   clearIfContinuousEvent,
@@ -34,27 +15,22 @@ import {
   ActivityComponent,
   SuspenseComponent,
 } from 'react-reconciler/src/ReactWorkTags';
-import {type EventSystemFlags, IS_CAPTURE_PHASE} from './EventSystemFlags';
-
+import {IS_CAPTURE_PHASE} from './EventSystemFlags';
 import getEventTarget from './getEventTarget';
 import {
   getInstanceFromNode,
   getClosestInstanceFromNode,
 } from '../client/ReactDOMComponentTree';
-
 import {dispatchEventForPluginEventSystem} from './DOMPluginEventSystem';
 import {
   getCurrentUpdatePriority,
   setCurrentUpdatePriority,
 } from '../client/ReactDOMUpdatePriority';
-
 import {
-  getCurrentPriorityLevel as getCurrentSchedulerPriorityLevel,
-  IdlePriority as IdleSchedulerPriority,
-  ImmediatePriority as ImmediateSchedulerPriority,
-  LowPriority as LowSchedulerPriority,
-  NormalPriority as NormalSchedulerPriority,
-  UserBlockingPriority as UserBlockingSchedulerPriority,
+  getCurrentPriorityLevel,
+  IdlePriority,
+  ImmediatePriority,
+  UserBlockingPriority,
 } from 'react-reconciler/src/Scheduler';
 import {
   DiscreteEventPriority,
@@ -65,24 +41,21 @@ import {
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import {isRootDehydrated} from 'react-reconciler/src/ReactFiberShellHydration';
 
-// TODO: can we stop exporting these?
-let _enabled: boolean = true;
+let enabled = true;
 
-// This is exported in FB builds for use by legacy FB layer infra.
-// We'd like to remove this but it's not clear if this is safe.
-export function setEnabled(enabled: ?boolean): void {
-  _enabled = !!enabled;
+export function setEnabled(value) {
+  enabled = !!value;
 }
 
-export function isEnabled(): boolean {
-  return _enabled;
+export function isEnabled() {
+  return enabled;
 }
 
 export function createEventListenerWrapper(
-  targetContainer: EventTarget,
-  domEventName: DOMEventName,
-  eventSystemFlags: EventSystemFlags,
-): Function {
+  targetContainer,
+  domEventName,
+  eventSystemFlags,
+) {
   return dispatchEvent.bind(
     null,
     domEventName,
@@ -92,91 +65,70 @@ export function createEventListenerWrapper(
 }
 
 export function createEventListenerWrapperWithPriority(
-  targetContainer: EventTarget,
-  domEventName: DOMEventName,
-  eventSystemFlags: EventSystemFlags,
-): Function {
-  const eventPriority = getEventPriority(domEventName);
-  let listenerWrapper;
-  switch (eventPriority) {
-    case DiscreteEventPriority:
-      listenerWrapper = dispatchDiscreteEvent;
-      break;
-    case ContinuousEventPriority:
-      listenerWrapper = dispatchContinuousEvent;
-      break;
-    case DefaultEventPriority:
-    default:
-      listenerWrapper = dispatchEvent;
-      break;
-  }
-  return listenerWrapper.bind(
-    null,
-    domEventName,
-    eventSystemFlags,
-    targetContainer,
-  );
+  targetContainer,
+  domEventName,
+  eventSystemFlags,
+) {
+  const priority = getEventPriority(domEventName);
+  return priority === DiscreteEventPriority ||
+    priority === ContinuousEventPriority
+    ? dispatchWithPriority.bind(
+        null,
+        priority,
+        domEventName,
+        eventSystemFlags,
+        targetContainer,
+      )
+    : createEventListenerWrapper(
+        targetContainer,
+        domEventName,
+        eventSystemFlags,
+      );
 }
 
-function dispatchDiscreteEvent(
-  domEventName: DOMEventName,
-  eventSystemFlags: EventSystemFlags,
-  container: EventTarget,
-  nativeEvent: AnyNativeEvent,
+function dispatchWithPriority(
+  priority,
+  domEventName,
+  eventSystemFlags,
+  container,
+  nativeEvent,
 ) {
   const prevTransition = ReactSharedInternals.T;
   ReactSharedInternals.T = null;
-  const previousPriority = getCurrentUpdatePriority();
+  const prevPriority = getCurrentUpdatePriority();
   try {
-    setCurrentUpdatePriority(DiscreteEventPriority);
+    setCurrentUpdatePriority(priority);
     dispatchEvent(domEventName, eventSystemFlags, container, nativeEvent);
   } finally {
-    setCurrentUpdatePriority(previousPriority);
-    ReactSharedInternals.T = prevTransition;
-  }
-}
-
-function dispatchContinuousEvent(
-  domEventName: DOMEventName,
-  eventSystemFlags: EventSystemFlags,
-  container: EventTarget,
-  nativeEvent: AnyNativeEvent,
-) {
-  const prevTransition = ReactSharedInternals.T;
-  ReactSharedInternals.T = null;
-  const previousPriority = getCurrentUpdatePriority();
-  try {
-    setCurrentUpdatePriority(ContinuousEventPriority);
-    dispatchEvent(domEventName, eventSystemFlags, container, nativeEvent);
-  } finally {
-    setCurrentUpdatePriority(previousPriority);
+    setCurrentUpdatePriority(prevPriority);
     ReactSharedInternals.T = prevTransition;
   }
 }
 
 export function dispatchEvent(
-  domEventName: DOMEventName,
-  eventSystemFlags: EventSystemFlags,
-  targetContainer: EventTarget,
-  nativeEvent: AnyNativeEvent,
-): void {
-  if (!_enabled) {
+  domEventName,
+  eventSystemFlags,
+  targetContainer,
+  nativeEvent,
+) {
+  if (!enabled) {
     return;
   }
-
-  let blockedOn = findInstanceBlockingEvent(nativeEvent);
-  if (blockedOn === null) {
+  const dispatchTo = targetInst =>
     dispatchEventForPluginEventSystem(
       domEventName,
       eventSystemFlags,
       nativeEvent,
-      return_targetInst,
+      targetInst,
       targetContainer,
     );
+
+  let blockedOn = findInstanceBlockingEvent(nativeEvent);
+  if (blockedOn === null) {
+    dispatchTo(return_targetInst);
     clearIfContinuousEvent(domEventName, nativeEvent);
     return;
   }
-
   if (
     queueIfContinuousEvent(
       blockedOn,
@@ -189,14 +141,14 @@ export function dispatchEvent(
     nativeEvent.stopPropagation();
     return;
   }
-  // We need to clear only if we didn't queue because
-  // queueing is accumulative.
+  // Queueing accumulates, so the queue is only cleared when nothing was queued.
   clearIfContinuousEvent(domEventName, nativeEvent);
 
   if (
     eventSystemFlags & IS_CAPTURE_PHASE &&
     isDiscreteEventThatRequiresHydration(domEventName)
   ) {
+    // Hydrate boundary after boundary until the target is reachable or one stays blocked.
     while (blockedOn !== null) {
       const fiber = getInstanceFromNode(blockedOn);
       if (fiber !== null) {
@@ -204,13 +156,7 @@ export function dispatchEvent(
       }
       const nextBlockedOn = findInstanceBlockingEvent(nativeEvent);
       if (nextBlockedOn === null) {
-        dispatchEventForPluginEventSystem(
-          domEventName,
-          eventSystemFlags,
-          nativeEvent,
-          return_targetInst,
-          targetContainer,
-        );
+        dispatchTo(return_targetInst);
       }
       if (nextBlockedOn === blockedOn) {
         break;
@@ -222,195 +168,84 @@ export function dispatchEvent(
     }
     return;
   }
-
-  // This is not replayable so we'll invoke it but without a target,
-  // in case the event system needs to trace it.
-  dispatchEventForPluginEventSystem(
-    domEventName,
-    eventSystemFlags,
-    nativeEvent,
-    null,
-    targetContainer,
-  );
+  // Not replayable: dispatched without a target, for whatever traces events.
+  dispatchTo(null);
 }
 
-export function findInstanceBlockingEvent(
-  nativeEvent: AnyNativeEvent,
-): null | Container | SuspenseInstance | ActivityInstance {
-  const nativeEventTarget = getEventTarget(nativeEvent);
-  return findInstanceBlockingTarget(nativeEventTarget);
+export function findInstanceBlockingEvent(nativeEvent) {
+  return findInstanceBlockingTarget(getEventTarget(nativeEvent));
 }
 
-export let return_targetInst: null | Fiber = null;
+// Second result of findInstanceBlockingTarget: the fiber to dispatch to when nothing blocks.
+export let return_targetInst = null;
 
-// Returns a SuspenseInstance, ActivityInstance or Container if it's blocked.
-// The return_targetInst field above is conceptually part of the return value.
-export function findInstanceBlockingTarget(
-  targetNode: Node,
-): null | Container | SuspenseInstance | ActivityInstance {
-  // TODO: Warn if _enabled is false.
-
+// Returns the dehydrated Suspense or Activity instance, or the dehydrated root's
+// container, that has to hydrate before an event on targetNode can be dispatched.
+export function findInstanceBlockingTarget(targetNode) {
   return_targetInst = null;
-
-  let targetInst = getClosestInstanceFromNode(targetNode);
-
-  if (targetInst !== null) {
-    const nearestMounted = getNearestMountedFiber(targetInst);
-    if (nearestMounted === null) {
-      // This tree has been unmounted already. Dispatch without a target.
-      targetInst = null;
-    } else {
-      const tag = nearestMounted.tag;
-      if (tag === SuspenseComponent) {
-        const instance = getSuspenseInstanceFromFiber(nearestMounted);
-        if (instance !== null) {
-          // Queue the event to be replayed later. Abort dispatching since we
-          // don't want this event dispatched twice through the event system.
-          // TODO: If this is the first discrete event in the queue. Schedule an increased
-          // priority for this boundary.
-          return instance;
-        }
-        // This shouldn't happen, something went wrong but to avoid blocking
-        // the whole system, dispatch the event without a target.
-        // TODO: Warn.
-        targetInst = null;
-      } else if (tag === ActivityComponent) {
-        const instance = getActivityInstanceFromFiber(nearestMounted);
-        if (instance !== null) {
-          // Queue the event to be replayed later. Abort dispatching since we
-          // don't want this event dispatched twice through the event system.
-          // TODO: If this is the first discrete event in the queue. Schedule an increased
-          // priority for this boundary.
-          return instance;
-        }
-        // This shouldn't happen, something went wrong but to avoid blocking
-        // the whole system, dispatch the event without a target.
-        // TODO: Warn.
-        targetInst = null;
-      } else if (tag === HostRoot) {
-        const root: FiberRoot = nearestMounted.stateNode;
-        if (isRootDehydrated(root)) {
-          // If this happens during a replay something went wrong and it might block
-          // the whole system.
-          return getContainerFromFiber(nearestMounted);
-        }
-        targetInst = null;
-      } else if (nearestMounted !== targetInst) {
-        // If we get an event (ex: img onload) before committing that
-        // component's mount, ignore it for now (that is, treat it as if it was an
-        // event on a non-React tree). We might also consider queueing events and
-        // dispatching them after the mount.
-        targetInst = null;
-      }
-    }
+  const targetInst = getClosestInstanceFromNode(targetNode);
+  if (targetInst === null) {
+    return null;
   }
-  return_targetInst = targetInst;
-  // We're not blocked on anything.
+  const nearestMounted = getNearestMountedFiber(targetInst);
+  if (nearestMounted === null) {
+    return null;
+  }
+  const tag = nearestMounted.tag;
+  if (tag === SuspenseComponent) {
+    return getSuspenseInstanceFromFiber(nearestMounted);
+  }
+  if (tag === ActivityComponent) {
+    return getActivityInstanceFromFiber(nearestMounted);
+  }
+  if (tag === HostRoot) {
+    return isRootDehydrated(nearestMounted.stateNode)
+      ? getContainerFromFiber(nearestMounted)
+      : null;
+  }
+  // An event that arrives before its component's mount is committed (an img
+  // load) is treated like one outside React.
+  if (nearestMounted === targetInst) {
+    return_targetInst = targetInst;
+  }
   return null;
 }
 
-export function getEventPriority(domEventName: DOMEventName): EventPriority {
-  switch (domEventName) {
-    // Used by SimpleEventPlugin:
-    case 'beforetoggle':
-    case 'cancel':
-    case 'click':
-    case 'close':
-    case 'contextmenu':
-    case 'copy':
-    case 'cut':
-    case 'auxclick':
-    case 'dblclick':
-    case 'dragend':
-    case 'dragstart':
-    case 'drop':
-    case 'focusin':
-    case 'focusout':
-    case 'input':
-    case 'invalid':
-    case 'keydown':
-    case 'keypress':
-    case 'keyup':
-    case 'mousedown':
-    case 'mouseup':
-    case 'paste':
-    case 'pause':
-    case 'play':
-    case 'pointercancel':
-    case 'pointerdown':
-    case 'pointerup':
-    case 'ratechange':
-    case 'reset':
-    case 'seeked':
-    case 'submit':
-    case 'toggle':
-    case 'touchcancel':
-    case 'touchend':
-    case 'touchstart':
-    case 'volumechange':
-    // Used by polyfills: (fall through)
-    case 'change':
-    case 'selectionchange':
-    case 'textInput':
-    case 'compositionstart':
-    case 'compositionend':
-    case 'compositionupdate':
-    // Only enableCreateEventHandleAPI: (fall through)
-    case 'beforeblur':
-    case 'afterblur':
-    // Not used by React but could be by user code: (fall through)
-    case 'beforeinput':
-    case 'blur':
-    case 'fullscreenchange':
-    case 'fullscreenerror':
-    case 'focus':
-    case 'hashchange':
-    case 'popstate':
-    case 'select':
-    case 'selectstart':
-      return DiscreteEventPriority;
-    case 'drag':
-    case 'dragenter':
-    case 'dragexit':
-    case 'dragleave':
-    case 'dragover':
-    case 'mousemove':
-    case 'mouseout':
-    case 'mouseover':
-    case 'pointermove':
-    case 'pointerout':
-    case 'pointerover':
-    case 'resize':
-    case 'scroll':
-    case 'touchmove':
-    case 'wheel':
-    // Not used by React but could be by user code: (fall through)
-    case 'mouseenter':
-    case 'mouseleave':
-    case 'pointerenter':
-    case 'pointerleave':
-      return ContinuousEventPriority;
-    case 'message': {
-      // We might be in the Scheduler callback.
-      // Eventually this mechanism will be replaced by a check
-      // of the current priority on the native scheduler.
-      const schedulerPriority = getCurrentSchedulerPriorityLevel();
-      switch (schedulerPriority) {
-        case ImmediateSchedulerPriority:
-          return DiscreteEventPriority;
-        case UserBlockingSchedulerPriority:
-          return ContinuousEventPriority;
-        case NormalSchedulerPriority:
-        case LowSchedulerPriority:
-          // TODO: Handle LowSchedulerPriority, somehow. Maybe the same lane as hydration.
-          return DefaultEventPriority;
-        case IdleSchedulerPriority:
-          return IdleEventPriority;
-        default:
-          return DefaultEventPriority;
-      }
-    }
-    default:
-      return DefaultEventPriority;
+const words = text => new Set(text.split(' '));
+
+const discreteEvents = words(
+  'beforetoggle cancel click close contextmenu copy cut auxclick dblclick ' +
+    'dragend dragstart drop focusin focusout input invalid keydown keypress ' +
+    'keyup mousedown mouseup paste pause play pointercancel pointerdown ' +
+    'pointerup ratechange reset seeked submit toggle touchcancel touchend ' +
+    'touchstart volumechange change selectionchange textInput ' +
+    'compositionstart compositionend compositionupdate beforeblur afterblur ' +
+    'beforeinput blur fullscreenchange fullscreenerror focus hashchange ' +
+    'popstate select selectstart',
+);
+const continuousEvents = words(
+  'drag dragenter dragexit dragleave dragover mousemove mouseout mouseover ' +
+    'pointermove pointerout pointerover resize scroll touchmove wheel ' +
+    'mouseenter mouseleave pointerenter pointerleave',
+);
+
+export function getEventPriority(domEventName) {
+  if (discreteEvents.has(domEventName)) {
+    return DiscreteEventPriority;
   }
+  if (continuousEvents.has(domEventName)) {
+    return ContinuousEventPriority;
+  }
+  if (domEventName === 'message') {
+    // Possibly inside a Scheduler task, which runs from a message event.
+    switch (getCurrentPriorityLevel()) {
+      case ImmediatePriority:
+        return DiscreteEventPriority;
+      case UserBlockingPriority:
+        return ContinuousEventPriority;
+      case IdlePriority:
+        return IdleEventPriority;
+    }
+  }
+  return DefaultEventPriority;
 }

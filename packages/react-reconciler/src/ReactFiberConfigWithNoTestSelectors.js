@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support test selectors
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support test selectors. ' +
@@ -18,12 +16,11 @@ function shim(...args: any): empty {
   );
 }
 
-// Test selectors (when unsupported)
 export const supportsTestSelectors: boolean = false;
-export const findFiberRoot = shim;
-export const getBoundingRect = shim;
-export const getTextContent = shim;
-export const isHiddenSubtree = shim;
-export const matchAccessibilityRole = shim;
-export const setFocusIfFocusable = shim;
-export const setupIntersectionObserver = shim;
+export const findFiberRoot = shim,
+  getBoundingRect = shim,
+  getTextContent = shim,
+  isHiddenSubtree = shim,
+  matchAccessibilityRole = shim,
+  setFocusIfFocusable = shim,
+  setupIntersectionObserver = shim;

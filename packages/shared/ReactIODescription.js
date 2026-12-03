@@ -1,13 +1,44 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
+// Properties that commonly identify what an I/O result was requested for, most specific first.
+const STRING_KEYS = ['url', 'href', 'src', 'currentSrc', 'command'];
 
-export function getIODescription(value: mixed): string {
+const hasUrl = holder => typeof holder === 'object' && holder !== null && typeof holder.url === 'string';
+
+const isUseful = text => text.length >= 5 && text.length <= 500;
+
+function describeObject(value) {
+  if (value === null) {
+    return '';
+  }
+  if (value instanceof Error) {
+    // eslint-disable-next-line react-internal/safe-string-coercion
+    return String(value.message);
+  }
+  for (let i = 0; i < STRING_KEYS.length; i++) {
+    const candidate = value[STRING_KEYS[i]];
+    if (typeof candidate === 'string') {
+      return candidate;
+    }
+  }
+  if (hasUrl(value.request)) {
+    return value.request.url;
+  }
+  if (hasUrl(value.response)) {
+    return value.response.url;
+  }
+  const idType = typeof value.id;
+  if (idType === 'string' || idType === 'number' || idType === 'bigint') {
+    // eslint-disable-next-line react-internal/safe-string-coercion
+    return String(value.id);
+  }
+  if (typeof value.name === 'string') {
+    return value.name;
+  }
+  const str = value.toString();
+  return str.startsWith('[object ') || !isUseful(str) ? '' : str;
+}
+
+// A short DEV-only label for the value an I/O operation produced; '' when nothing useful is known.
+export function getIODescription(value) {
   if (!__DEV__) {
     return '';
   }
@@ -16,68 +47,14 @@ export function getIODescription(value: mixed): string {
       case 'function':
         return value.name || '';
       case 'object':
-        // Test the object for a bunch of common property names that are useful identifiers.
-        // While we only have the return value here, it should ideally be a name that
-        // describes the arguments requested.
-        if (value === null) {
-          return '';
-        } else if (value instanceof Error) {
-          // eslint-disable-next-line react-internal/safe-string-coercion
-          return String(value.message);
-        } else if (typeof value.url === 'string') {
-          return value.url;
-        } else if (typeof value.href === 'string') {
-          return value.href;
-        } else if (typeof value.src === 'string') {
-          return value.src;
-        } else if (typeof value.currentSrc === 'string') {
-          return value.currentSrc;
-        } else if (typeof value.command === 'string') {
-          return value.command;
-        } else if (
-          typeof value.request === 'object' &&
-          value.request !== null &&
-          typeof value.request.url === 'string'
-        ) {
-          return value.request.url;
-        } else if (
-          typeof value.response === 'object' &&
-          value.response !== null &&
-          typeof value.response.url === 'string'
-        ) {
-          return value.response.url;
-        } else if (
-          typeof value.id === 'string' ||
-          typeof value.id === 'number' ||
-          typeof value.id === 'bigint'
-        ) {
-          // eslint-disable-next-line react-internal/safe-string-coercion
-          return String(value.id);
-        } else if (typeof value.name === 'string') {
-          return value.name;
-        } else {
-          const str = value.toString();
-          if (
-            str.startsWith('[object ') ||
-            str.length < 5 ||
-            str.length > 500
-          ) {
-            // This is probably not a useful description.
-            return '';
-          }
-          return str;
-        }
+        return describeObject(value);
       case 'string':
-        if (value.length < 5 || value.length > 500) {
-          return '';
-        }
-        return value;
+        return isUseful(value) ? value : '';
       case 'number':
       case 'bigint':
         // eslint-disable-next-line react-internal/safe-string-coercion
         return String(value);
       default:
-        // Not useful descriptors.
         return '';
     }
   } catch (x) {

@@ -12,6 +12,7 @@ import {
   enableViewTransition,
 } from 'shared/ReactFeatureFlags';
 
+// Whether a host mutation was tracked in the commit, and inside the innermost ViewTransition scope.
 export let rootMutationContext: boolean = false;
 export let viewTransitionMutationContext: boolean = false;
 
@@ -28,9 +29,9 @@ export function pushMutationContext(): boolean {
   if (!enableViewTransition) {
     return false;
   }
-  const prev = viewTransitionMutationContext;
+  const outer = viewTransitionMutationContext;
   viewTransitionMutationContext = false;
-  return prev;
+  return outer;
 }
 
 export function popMutationContext(prev: boolean): void {
@@ -42,14 +43,11 @@ export function popMutationContext(prev: boolean): void {
   }
 }
 
+// Hot path: a single write. With enableViewTransition the root's flag is set when the scope pops.
 export function trackHostMutation(): void {
-  // This is extremely hot function that must be inlined. Don't add more stuff.
   if (enableViewTransition) {
     viewTransitionMutationContext = true;
   } else if (enableDefaultTransitionIndicator) {
-    // We only set this if enableViewTransition is not on. Otherwise we track
-    // it on the viewTransitionMutationContext and collect it when we pop
-    // to avoid more than a single operation in this hot path.
     rootMutationContext = true;
   }
 }

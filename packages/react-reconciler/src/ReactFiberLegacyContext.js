@@ -16,309 +16,195 @@ import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFrom
 
 import {createCursor, push, pop} from './ReactFiberStack';
 
-let warnedAboutMissingGetChildContext;
-
-if (__DEV__) {
-  warnedAboutMissingGetChildContext = {} as {[string]: boolean};
-}
+const warnedAboutMissingGetChildContext: {[string]: boolean} = {};
 
 export const emptyContextObject: {} = {};
 if (__DEV__) {
   Object.freeze(emptyContextObject);
 }
 
-// A cursor to the current merged context object on the stack.
-const contextStackCursor: StackCursor<Object> =
-  createCursor(emptyContextObject);
-// A cursor to a boolean indicating whether the context has changed.
-const didPerformWorkStackCursor: StackCursor<boolean> = createCursor(false);
-// Keep track of the previous context object that was on the stack.
-// We use this to get access to the parent context after we have already
-// pushed the next context provider, and now need to merge their contexts.
-let previousContext: Object = emptyContextObject;
+const contextCursor: StackCursor<Object> = createCursor(emptyContextObject);
+const didChangeCursor: StackCursor<boolean> = createCursor(false);
+// The context below the provider pushed last: what that provider itself reads and merges into.
+let parentContext: Object = emptyContextObject;
 
-function getUnmaskedContext(
+export function getUnmaskedContext(
   workInProgress: Fiber,
   Component: Function,
   didPushOwnContextIfProvider: boolean,
 ): Object {
   if (disableLegacyContext) {
     return emptyContextObject;
-  } else {
-    if (didPushOwnContextIfProvider && isContextProvider(Component)) {
-      // If the fiber is a context provider itself, when we read its context
-      // we may have already pushed its own child context on the stack. A context
-      // provider should not "see" its own child context. Therefore we read the
-      // previous (parent) context instead for a context provider.
-      return previousContext;
-    }
-    return contextStackCursor.current;
   }
+  return didPushOwnContextIfProvider && isContextProvider(Component)
+    ? parentContext
+    : contextCursor.current;
 }
 
-function cacheContext(
+export function cacheContext(
   workInProgress: Fiber,
   unmaskedContext: Object,
   maskedContext: Object,
 ): void {
-  if (disableLegacyContext) {
-    return;
-  } else {
+  if (!disableLegacyContext) {
     const instance = workInProgress.stateNode;
     instance.__reactInternalMemoizedUnmaskedChildContext = unmaskedContext;
     instance.__reactInternalMemoizedMaskedChildContext = maskedContext;
   }
 }
 
-function getMaskedContext(
-  workInProgress: Fiber,
-  unmaskedContext: Object,
-): Object {
+export function getMaskedContext(workInProgress: Fiber, unmaskedContext: Object): Object {
   if (disableLegacyContext) {
     return emptyContextObject;
-  } else {
-    const type = workInProgress.type;
-    const contextTypes = type.contextTypes;
-    if (!contextTypes) {
-      return emptyContextObject;
-    }
-
-    // Avoid recreating masked context unless unmasked context has changed.
-    // Failing to do this will result in unnecessary calls to componentWillReceiveProps.
-    // This may trigger infinite loops if componentWillReceiveProps calls setState.
-    const instance = workInProgress.stateNode;
-    if (
-      instance &&
-      instance.__reactInternalMemoizedUnmaskedChildContext === unmaskedContext
-    ) {
-      return instance.__reactInternalMemoizedMaskedChildContext;
-    }
-
-    const context: {[string]: $FlowFixMe} = {};
-    for (const key in contextTypes) {
-      context[key] = unmaskedContext[key];
-    }
-
-    // Cache unmasked context so we can avoid recreating masked context unless necessary.
-    // Context is created before the class component is instantiated so check for instance.
-    if (instance) {
-      cacheContext(workInProgress, unmaskedContext, context);
-    }
-
-    return context;
   }
-}
-
-function hasContextChanged(): boolean {
-  if (disableLegacyContext) {
-    return false;
-  } else {
-    return didPerformWorkStackCursor.current;
-  }
-}
-
-function isContextProvider(type: Function): boolean {
-  if (disableLegacyContext) {
-    return false;
-  } else {
-    const childContextTypes = type.childContextTypes;
-    return childContextTypes !== null && childContextTypes !== undefined;
-  }
-}
-
-function popContext(fiber: Fiber): void {
-  if (disableLegacyContext) {
-    return;
-  } else {
-    pop(didPerformWorkStackCursor, fiber);
-    pop(contextStackCursor, fiber);
-  }
-}
-
-function popTopLevelContextObject(fiber: Fiber): void {
-  if (disableLegacyContext) {
-    return;
-  } else {
-    pop(didPerformWorkStackCursor, fiber);
-    pop(contextStackCursor, fiber);
-  }
-}
-
-function pushTopLevelContextObject(
-  fiber: Fiber,
-  context: Object,
-  didChange: boolean,
-): void {
-  if (disableLegacyContext) {
-    return;
-  } else {
-    if (contextStackCursor.current !== emptyContextObject) {
-      throw new Error(
-        'Unexpected context found on stack. ' +
-          'This error is likely caused by a bug in React. Please file an issue.',
-      );
-    }
-
-    push(contextStackCursor, context, fiber);
-    push(didPerformWorkStackCursor, didChange, fiber);
-  }
-}
-
-function processChildContext(
-  fiber: Fiber,
-  type: any,
-  parentContext: Object,
-): Object {
-  if (disableLegacyContext) {
-    return parentContext;
-  } else {
-    const instance = fiber.stateNode;
-    const childContextTypes = type.childContextTypes;
-
-    // TODO (bvaughn) Replace this behavior with an invariant() in the future.
-    // It has only been added in Fiber to match the (unintentional) behavior in Stack.
-    if (typeof instance.getChildContext !== 'function') {
-      if (__DEV__) {
-        const componentName = getComponentNameFromFiber(fiber) || 'Unknown';
-
-        if (!warnedAboutMissingGetChildContext[componentName]) {
-          warnedAboutMissingGetChildContext[componentName] = true;
-          console.error(
-            '%s.childContextTypes is specified but there is no getChildContext() method ' +
-              'on the instance. You can either define getChildContext() on %s or remove ' +
-              'childContextTypes from it.',
-            componentName,
-            componentName,
-          );
-        }
-      }
-      return parentContext;
-    }
-
-    const childContext = instance.getChildContext();
-    for (const contextKey in childContext) {
-      if (!(contextKey in childContextTypes)) {
-        throw new Error(
-          `${
-            getComponentNameFromFiber(fiber) || 'Unknown'
-          }.getChildContext(): key "${contextKey}" is not defined in childContextTypes.`,
-        );
-      }
-    }
-
-    return {...parentContext, ...childContext};
-  }
-}
-
-function pushContextProvider(workInProgress: Fiber): boolean {
-  if (disableLegacyContext) {
-    return false;
-  } else {
-    const instance = workInProgress.stateNode;
-    // We push the context as early as possible to ensure stack integrity.
-    // If the instance does not exist yet, we will push null at first,
-    // and replace it on the stack later when invalidating the context.
-    const memoizedMergedChildContext =
-      (instance && instance.__reactInternalMemoizedMergedChildContext) ||
-      emptyContextObject;
-
-    // Remember the parent context so we can merge with it later.
-    // Inherit the parent's did-perform-work value to avoid inadvertently blocking updates.
-    previousContext = contextStackCursor.current;
-    push(contextStackCursor, memoizedMergedChildContext, workInProgress);
-    push(
-      didPerformWorkStackCursor,
-      didPerformWorkStackCursor.current,
-      workInProgress,
-    );
-
-    return true;
-  }
-}
-
-function invalidateContextProvider(
-  workInProgress: Fiber,
-  type: any,
-  didChange: boolean,
-): void {
-  if (disableLegacyContext) {
-    return;
-  } else {
-    const instance = workInProgress.stateNode;
-
-    if (!instance) {
-      throw new Error(
-        'Expected to have an instance by this point. ' +
-          'This error is likely caused by a bug in React. Please file an issue.',
-      );
-    }
-
-    if (didChange) {
-      // Merge parent and own context.
-      // Skip this if we're not updating due to sCU.
-      // This avoids unnecessarily recomputing memoized values.
-      const mergedContext = processChildContext(
-        workInProgress,
-        type,
-        previousContext,
-      );
-      instance.__reactInternalMemoizedMergedChildContext = mergedContext;
-
-      // Replace the old (or empty) context with the new one.
-      // It is important to unwind the context in the reverse order.
-      pop(didPerformWorkStackCursor, workInProgress);
-      pop(contextStackCursor, workInProgress);
-      // Now push the new context and mark that it has changed.
-      push(contextStackCursor, mergedContext, workInProgress);
-      push(didPerformWorkStackCursor, didChange, workInProgress);
-    } else {
-      pop(didPerformWorkStackCursor, workInProgress);
-      push(didPerformWorkStackCursor, didChange, workInProgress);
-    }
-  }
-}
-
-function findCurrentUnmaskedContext(fiber: Fiber): Object {
-  if (disableLegacyContext) {
+  const contextTypes = workInProgress.type.contextTypes;
+  if (!contextTypes) {
     return emptyContextObject;
-  } else {
-    // Currently this is only used with renderSubtreeIntoContainer; not sure if it
-    // makes sense elsewhere
-    let node: Fiber = fiber;
-    do {
-      switch (node.tag) {
-        case HostRoot:
-          return node.stateNode.context;
-        case ClassComponent: {
-          const Component = node.type;
-          if (isContextProvider(Component)) {
-            return node.stateNode.__reactInternalMemoizedMergedChildContext;
-          }
-          break;
-        }
-      }
-      // $FlowFixMe[incompatible-type] we bail out when we get a null
-      node = node.return;
-    } while (node !== null);
+  }
+  // The same masked object for the same unmasked one, or componentWillReceiveProps fires
+  // for nothing.
+  const instance = workInProgress.stateNode;
+  if (
+    instance &&
+    instance.__reactInternalMemoizedUnmaskedChildContext === unmaskedContext
+  ) {
+    return instance.__reactInternalMemoizedMaskedChildContext;
+  }
+  const context: {[string]: any} = {};
+  for (const key in contextTypes) {
+    context[key] = unmaskedContext[key];
+  }
+  if (instance) {
+    cacheContext(workInProgress, unmaskedContext, context);
+  }
+  return context;
+}
 
+export function hasContextChanged(): boolean {
+  return !disableLegacyContext && didChangeCursor.current;
+}
+
+export function isContextProvider(type: Function): boolean {
+  return !disableLegacyContext && type.childContextTypes != null;
+}
+
+export function popContext(fiber: Fiber): void {
+  if (!disableLegacyContext) {
+    pop(didChangeCursor, fiber);
+    pop(contextCursor, fiber);
+  }
+}
+
+export {popContext as popTopLevelContextObject};
+
+export function pushTopLevelContextObject(fiber: Fiber, context: Object, didChange: boolean): void {
+  if (disableLegacyContext) {
+    return;
+  }
+  if (contextCursor.current !== emptyContextObject) {
     throw new Error(
-      'Found unexpected detached subtree parent. ' +
+      'Unexpected context found on stack. ' +
         'This error is likely caused by a bug in React. Please file an issue.',
     );
   }
+  push(contextCursor, context, fiber);
+  push(didChangeCursor, didChange, fiber);
 }
 
-export {
-  getUnmaskedContext,
-  cacheContext,
-  getMaskedContext,
-  hasContextChanged,
-  popContext,
-  popTopLevelContextObject,
-  pushTopLevelContextObject,
-  processChildContext,
-  isContextProvider,
-  pushContextProvider,
-  invalidateContextProvider,
-  findCurrentUnmaskedContext,
-};
+export function processChildContext(fiber: Fiber, type: any, parent: Object): Object {
+  if (disableLegacyContext) {
+    return parent;
+  }
+  const instance = fiber.stateNode;
+  if (typeof instance.getChildContext !== 'function') {
+    if (__DEV__) {
+      const name = getComponentNameFromFiber(fiber) || 'Unknown';
+      if (!warnedAboutMissingGetChildContext[name]) {
+        warnedAboutMissingGetChildContext[name] = true;
+        console.error(
+          '%s.childContextTypes is specified but there is no getChildContext() method ' +
+            'on the instance. You can either define getChildContext() on %s or remove ' +
+            'childContextTypes from it.',
+          name,
+          name,
+        );
+      }
+    }
+    return parent;
+  }
+  const childContext = instance.getChildContext();
+  for (const key in childContext) {
+    if (!(key in type.childContextTypes)) {
+      throw new Error(
+        `${
+          getComponentNameFromFiber(fiber) || 'Unknown'
+        }.getChildContext(): key "${key}" is not defined in childContextTypes.`,
+      );
+    }
+  }
+  return {...parent, ...childContext};
+}
+
+export function pushContextProvider(workInProgress: Fiber): boolean {
+  if (disableLegacyContext) {
+    return false;
+  }
+  // Pushed before the instance exists, to keep the stack balanced: invalidateContextProvider
+  // replaces the entry once the merged context is known.
+  const instance = workInProgress.stateNode;
+  parentContext = contextCursor.current;
+  push(
+    contextCursor,
+    (instance && instance.__reactInternalMemoizedMergedChildContext) ||
+      emptyContextObject,
+    workInProgress,
+  );
+  push(didChangeCursor, didChangeCursor.current, workInProgress);
+  return true;
+}
+
+export function invalidateContextProvider(
+  workInProgress: Fiber,
+  type: any,
+  didChange: boolean,
+): void {
+  if (disableLegacyContext) {
+    return;
+  }
+  const instance = workInProgress.stateNode;
+  if (!instance) {
+    throw new Error(
+      'Expected to have an instance by this point. ' +
+        'This error is likely caused by a bug in React. Please file an issue.',
+    );
+  }
+  if (didChange) {
+    // May throw: nothing is popped before it.
+    const merged = processChildContext(workInProgress, type, parentContext);
+    instance.__reactInternalMemoizedMergedChildContext = merged;
+    pop(didChangeCursor, workInProgress);
+    pop(contextCursor, workInProgress);
+    push(contextCursor, merged, workInProgress);
+  } else {
+    pop(didChangeCursor, workInProgress);
+  }
+  push(didChangeCursor, didChange, workInProgress);
+}
+
+export function findCurrentUnmaskedContext(fiber: Fiber): Object {
+  if (disableLegacyContext) {
+    return emptyContextObject;
+  }
+  for (let node: Fiber | null = fiber; node !== null; node = node.return) {
+    if (node.tag === HostRoot) {
+      return node.stateNode.context;
+    }
+    if (node.tag === ClassComponent && isContextProvider(node.type)) {
+      return node.stateNode.__reactInternalMemoizedMergedChildContext;
+    }
+  }
+  throw new Error(
+    'Found unexpected detached subtree parent. ' +
+      'This error is likely caused by a bug in React. Please file an issue.',
+  );
+}

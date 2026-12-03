@@ -9,74 +9,51 @@
 
 import type {Fiber} from './ReactInternalTypes';
 
-import {
-  HostComponent,
-  HostHoistable,
-  HostSingleton,
-  LazyComponent,
-  ActivityComponent,
-  SuspenseComponent,
-  SuspenseListComponent,
-  FunctionComponent,
-  ForwardRef,
-  SimpleMemoComponent,
-  ClassComponent,
-  HostText,
-} from './ReactWorkTags';
+import {HostComponent, HostHoistable, HostSingleton, LazyComponent, ActivityComponent, SuspenseComponent, SuspenseListComponent, FunctionComponent, ForwardRef, SimpleMemoComponent, ClassComponent, HostText} from './ReactWorkTags';
 
 import {enableSrcObject} from 'shared/ReactFeatureFlags';
 
 import {REACT_ELEMENT_TYPE} from 'shared/ReactSymbols';
-import assign from 'shared/assign';
 import getComponentNameFromType from 'shared/getComponentNameFromType';
 
 import isArray from 'shared/isArray';
 
+type Props = $ReadOnly<{[propName: string]: mixed}>;
+
 export type HydrationDiffNode = {
   fiber: Fiber,
   children: Array<HydrationDiffNode>,
-  serverProps: void | null | $ReadOnly<{[propName: string]: mixed}> | string, // null means no matching server node
-  serverTail: Array<
-    | $ReadOnly<{type: string, props: $ReadOnly<{[propName: string]: mixed}>}>
-    | string,
-  >,
+  // undefined: not compared; null: no server node matched; a string: a text node.
+  serverProps: void | null | Props | string,
+  // Server nodes left over after the last child.
+  serverTail: Array<$ReadOnly<{type: string, props: Props}> | string>,
   distanceFromLeaf: number,
 };
 
 const maxRowLength = 120;
 const idealDepth = 15;
 
-function findNotableNode(
-  node: HydrationDiffNode,
-  indent: number,
-): HydrationDiffNode {
-  if (
-    node.serverProps === undefined &&
-    node.serverTail.length === 0 &&
-    node.children.length === 1 &&
-    node.distanceFromLeaf > 3 &&
-    node.distanceFromLeaf > idealDepth - indent
-  ) {
-    // This is not an interesting node for contextual purposes so we can skip it.
-    const child = node.children[0];
-    return findNotableNode(child, indent);
-  }
-  return node;
+const needsEscaping = /["'&<>\n\t]|^\s|\s$/;
+
+// The start of a row: the column of the diff mark, then two spaces a level.
+function rowStart(mark: ' ' | '+' | '-', indent: number): string {
+  return mark + ' ' + '  '.repeat(indent);
 }
 
-function indentation(indent: number): string {
-  return '  ' + '  '.repeat(indent);
+function isTextContent(value: mixed): boolean {
+  const type = typeof value;
+  return type === 'string' || type === 'number' || type === 'bigint';
 }
 
-function added(indent: number): string {
-  return '+ ' + '  '.repeat(indent);
-}
-
-function removed(indent: number): string {
-  return '- ' + '  '.repeat(indent);
+function objectName(object: mixed): string {
+  // $FlowFixMe[method-unbinding]
+  return Object.prototype.toString
+    .call(object)
+    .replace(/^\[object (.*)\]$/, '$1');
 }
 
 function describeFiberType(fiber: Fiber): null | string {
+  let named;
   switch (fiber.tag) {
     case HostHoistable:
     case HostSingleton:
@@ -92,103 +69,70 @@ function describeFiberType(fiber: Fiber): null | string {
       return 'SuspenseList';
     case FunctionComponent:
     case SimpleMemoComponent:
-      const fn = fiber.type;
-      return fn.displayName || fn.name || null;
-    case ForwardRef:
-      const render = fiber.type.render;
-      return render.displayName || render.name || null;
     case ClassComponent:
-      const ctr = fiber.type;
-      return ctr.displayName || ctr.name || null;
+      named = fiber.type;
+      break;
+    case ForwardRef:
+      named = fiber.type.render;
+      break;
     default:
-      // Skip
+      // Reads like a fragment: only its children show.
       return null;
   }
+  return named.displayName || named.name || null;
 }
-
-const needsEscaping = /["'&<>\n\t]|^\s|\s$/;
 
 function describeTextNode(content: string, maxLength: number): string {
   if (needsEscaping.test(content)) {
     const encoded = JSON.stringify(content);
-    if (encoded.length > maxLength - 2) {
-      if (maxLength < 8) {
-        return '{"..."}';
-      }
-      return '{' + encoded.slice(0, maxLength - 7) + '..."}';
+    if (encoded.length <= maxLength - 2) {
+      return '{' + encoded + '}';
     }
-    return '{' + encoded + '}';
-  } else {
-    if (content.length > maxLength) {
-      if (maxLength < 5) {
-        return '{"..."}';
-      }
-      return content.slice(0, maxLength - 3) + '...';
-    }
+    return maxLength < 8
+      ? '{"..."}'
+      : '{' + encoded.slice(0, maxLength - 7) + '..."}';
+  }
+  if (content.length <= maxLength) {
     return content;
   }
+  return maxLength < 5 ? '{"..."}' : content.slice(0, maxLength - 3) + '...';
 }
 
-function describeTextDiff(
-  clientText: string,
-  serverProps: mixed,
-  indent: number,
-): string {
+function describeTextDiff(clientText: string, serverProps: mixed, indent: number): string {
   const maxLength = maxRowLength - indent * 2;
+  const row = (mark: ' ' | '+' | '-', text: string) =>
+    rowStart(mark, indent) + describeTextNode(text, maxLength) + '\n';
   if (serverProps === null) {
-    return added(indent) + describeTextNode(clientText, maxLength) + '\n';
-  } else if (typeof serverProps === 'string') {
-    let serverText: string = serverProps;
-    let firstDiff = 0;
-    for (
-      ;
-      firstDiff < serverText.length && firstDiff < clientText.length;
-      firstDiff++
-    ) {
-      if (
-        serverText.charCodeAt(firstDiff) !== clientText.charCodeAt(firstDiff)
-      ) {
-        break;
-      }
-    }
-    if (firstDiff > maxLength - 8 && firstDiff > 10) {
-      // The first difference between the two strings would be cut off, so cut off in
-      // the beginning instead.
-      clientText = '...' + clientText.slice(firstDiff - 8);
-      serverText = '...' + serverText.slice(firstDiff - 8);
-    }
-    return (
-      added(indent) +
-      describeTextNode(clientText, maxLength) +
-      '\n' +
-      removed(indent) +
-      describeTextNode(serverText, maxLength) +
-      '\n'
-    );
-  } else {
-    return indentation(indent) + describeTextNode(clientText, maxLength) + '\n';
+    return row('+', clientText);
   }
-}
-
-function objectName(object: mixed): string {
-  // $FlowFixMe[method-unbinding]
-  const name = Object.prototype.toString.call(object);
-  return name.replace(/^\[object (.*)\]$/, function (m, p0) {
-    return p0;
-  });
+  if (typeof serverProps !== 'string') {
+    return row(' ', clientText);
+  }
+  let serverText: string = serverProps;
+  let firstDiff = 0;
+  while (
+    firstDiff < serverText.length &&
+    firstDiff < clientText.length &&
+    serverText.charCodeAt(firstDiff) === clientText.charCodeAt(firstDiff)
+  ) {
+    firstDiff++;
+  }
+  if (firstDiff > maxLength - 8 && firstDiff > 10) {
+    // The difference would fall off the end of the row: cut the start instead.
+    clientText = '...' + clientText.slice(firstDiff - 8);
+    serverText = '...' + serverText.slice(firstDiff - 8);
+  }
+  return row('+', clientText) + row('-', serverText);
 }
 
 function describeValue(value: mixed, maxLength: number): string {
   switch (typeof value) {
     case 'string': {
       const encoded = JSON.stringify(value);
-      if (encoded.length > maxLength) {
-        if (maxLength < 5) {
-          return '"..."';
-        }
-        return encoded.slice(0, maxLength - 4) + '..."';
+      if (encoded.length <= maxLength) {
+        return encoded;
       }
-      return encoded;
+      return maxLength < 5 ? '"..."' : encoded.slice(0, maxLength - 4) + '..."';
     }
     case 'object': {
       if (value === null) {
@@ -205,14 +149,13 @@ function describeValue(value: mixed, maxLength: number): string {
       if (name === 'Object') {
         let properties = '';
         maxLength -= 2;
-        for (let propName in value) {
-          if (!value.hasOwnProperty(propName)) {
+        for (const key in value) {
+          if (!value.hasOwnProperty(key)) {
             continue;
           }
-          const jsonPropName = JSON.stringify(propName);
-          if (jsonPropName !== '"' + propName + '"') {
-            propName = jsonPropName;
-          }
+          const quoted = JSON.stringify(key);
+          // A key that needs quotes is shown quoted, and read under its quoted name.
+          const propName = quoted === '"' + key + '"' ? key : quoted;
           maxLength -= propName.length - 2;
           const propValue = describeValue(
             value[propName],
@@ -227,7 +170,8 @@ function describeValue(value: mixed, maxLength: number): string {
             (properties === '' ? '' : ',') + propName + ':' + propValue;
         }
         return '{' + properties + '}';
-      } else if (enableSrcObject && (name === 'Blob' || name === 'File')) {
+      }
+      if (enableSrcObject && (name === 'Blob' || name === 'File')) {
         return name + ':' + (value as any).type;
       }
       return name;
@@ -243,408 +187,308 @@ function describeValue(value: mixed, maxLength: number): string {
 }
 
 function describePropValue(value: mixed, maxLength: number): string {
-  if (typeof value === 'string' && !needsEscaping.test(value)) {
-    if (value.length > maxLength - 2) {
-      if (maxLength < 5) {
-        return '"..."';
-      }
-      return '"' + value.slice(0, maxLength - 5) + '..."';
-    }
+  if (typeof value !== 'string' || needsEscaping.test(value)) {
+    return '{' + describeValue(value, maxLength - 2) + '}';
+  }
+  if (value.length <= maxLength - 2) {
     return '"' + value + '"';
   }
-  return '{' + describeValue(value, maxLength - 2) + '}';
+  return maxLength < 5 ? '"..."' : '"' + value.slice(0, maxLength - 5) + '..."';
 }
 
-function describeCollapsedElement(
-  type: string,
-  props: {[propName: string]: mixed},
-  indent: number,
-): string {
-  // This function tries to fit the props into a single line for non-essential elements.
-  // We also ignore children because we're not going deeper.
-
-  let maxLength = maxRowLength - indent * 2 - type.length - 2;
-
+// An element that is there for context only: one row, as many props as fit, no children.
+function describeCollapsedElement(type: string, props: Props, indent: number): string {
+  let remaining = maxRowLength - indent * 2 - type.length - 2;
   let content = '';
-
   for (const propName in props) {
-    if (!props.hasOwnProperty(propName)) {
-      continue;
-    }
-    if (propName === 'children') {
-      // Ignored.
+    if (!props.hasOwnProperty(propName) || propName === 'children') {
       continue;
     }
     const propValue = describePropValue(props[propName], 15);
-    maxLength -= propName.length + propValue.length + 2;
-    if (maxLength < 0) {
+    remaining -= propName.length + propValue.length + 2;
+    if (remaining < 0) {
       content += ' ...';
       break;
     }
     content += ' ' + propName + '=' + propValue;
   }
-
-  return indentation(indent) + '<' + type + content + '>\n';
+  return rowStart(' ', indent) + '<' + type + content + '>\n';
 }
 
-function describeExpandedElement(
-  type: string,
-  props: {+[propName: string]: mixed},
-  rowPrefix: string,
-): string {
-  // This function tries to fit the props into a single line for non-essential elements.
-  // We also ignore children because we're not going deeper.
-
-  let remainingRowLength = maxRowLength - rowPrefix.length - type.length;
-
-  // We add the properties to a set so we can choose later whether we'll put it on one
-  // line or multiple lines.
-
+// All props but children: on one row when they fit, else on a row each.
+function describeExpandedElement(type: string, props: Props, rowPrefix: string): string {
+  let remaining = maxRowLength - rowPrefix.length - type.length;
   const properties = [];
-
   for (const propName in props) {
-    if (!props.hasOwnProperty(propName)) {
+    if (!props.hasOwnProperty(propName) || propName === 'children') {
       continue;
     }
-    if (propName === 'children') {
-      // Ignored.
-      continue;
-    }
-    const maxLength = maxRowLength - rowPrefix.length - propName.length - 1;
-    const propValue = describePropValue(props[propName], maxLength);
-    remainingRowLength -= propName.length + propValue.length + 2;
+    const propValue = describePropValue(
+      props[propName],
+      maxRowLength - rowPrefix.length - propName.length - 1,
+    );
+    remaining -= propName.length + propValue.length + 2;
     properties.push(propName + '=' + propValue);
   }
-
+  const open = rowPrefix + '<' + type;
   if (properties.length === 0) {
-    return rowPrefix + '<' + type + '>\n';
-  } else if (remainingRowLength > 0) {
-    // We can fit all on one row.
-    return rowPrefix + '<' + type + ' ' + properties.join(' ') + '>\n';
-  } else {
-    // Split into one row per property:
-    return (
-      rowPrefix +
-      '<' +
-      type +
-      '\n' +
-      rowPrefix +
-      '  ' +
-      properties.join('\n' + rowPrefix + '  ') +
-      '\n' +
-      rowPrefix +
-      '>\n'
-    );
+    return open + '>\n';
   }
+  if (remaining > 0) {
+    return open + ' ' + properties.join(' ') + '>\n';
+  }
+  const propPrefix = '\n' + rowPrefix + '  ';
+  return open + propPrefix + properties.join(propPrefix) + '\n' + rowPrefix + '>\n';
 }
 
-function describePropertiesDiff(
-  clientObject: {+[propName: string]: mixed},
-  serverObject: {+[propName: string]: mixed},
-  indent: number,
-): string {
+// The properties of two plain objects, a row each: every client property as added,
+// every server property as removed.
+function describePropertiesDiff(clientObject: Props, serverObject: Props, indent: number): string {
+  const row = (mark: '+' | '-', propName: string, value: mixed) =>
+    rowStart(mark, indent) +
+    propName +
+    ': ' +
+    describeValue(value, maxRowLength - indent * 2 - propName.length - 2) +
+    '\n';
   let properties = '';
-  const remainingServerProperties = assign({}, serverObject);
   for (const propName in clientObject) {
-    if (!clientObject.hasOwnProperty(propName)) {
-      continue;
-    }
-    delete remainingServerProperties[propName];
-    const maxLength = maxRowLength - indent * 2 - propName.length - 2;
-    const clientValue = clientObject[propName];
-    const clientPropValue = describeValue(clientValue, maxLength);
-    if (serverObject.hasOwnProperty(propName)) {
-      const serverValue = serverObject[propName];
-      const serverPropValue = describeValue(serverValue, maxLength);
-      properties += added(indent) + propName + ': ' + clientPropValue + '\n';
-      properties += removed(indent) + propName + ': ' + serverPropValue + '\n';
-    } else {
-      properties += added(indent) + propName + ': ' + clientPropValue + '\n';
+    if (clientObject.hasOwnProperty(propName)) {
+      properties += row('+', propName, clientObject[propName]);
+      if (serverObject.hasOwnProperty(propName)) {
+        properties += row('-', propName, serverObject[propName]);
+      }
     }
   }
-  for (const propName in remainingServerProperties) {
-    if (!remainingServerProperties.hasOwnProperty(propName)) {
-      continue;
+  for (const propName in serverObject) {
+    if (
+      serverObject.hasOwnProperty(propName) &&
+      !clientObject.hasOwnProperty(propName)
+    ) {
+      properties += row('-', propName, serverObject[propName]);
     }
-    const maxLength = maxRowLength - indent * 2 - propName.length - 2;
-    const serverValue = remainingServerProperties[propName];
-    const serverPropValue = describeValue(serverValue, maxLength);
-    properties += removed(indent) + propName + ': ' + serverPropValue + '\n';
   }
   return properties;
 }
 
 function describeElementDiff(
   type: string,
-  clientProps: {+[propName: string]: mixed},
-  serverProps: {+[propName: string]: mixed},
+  clientProps: Props,
+  serverProps: Props,
   indent: number,
 ): string {
+  const open = rowStart(' ', indent);
   let content = '';
 
-  // Maps any previously unmatched lower case server prop name to its full prop name
+  // Server props not matched yet, by lower case name: their case can differ from the client's.
   const serverPropNames: Map<string, string> = new Map();
-
   for (const propName in serverProps) {
-    if (!serverProps.hasOwnProperty(propName)) {
-      continue;
+    if (serverProps.hasOwnProperty(propName)) {
+      serverPropNames.set(propName.toLowerCase(), propName);
     }
-    serverPropNames.set(propName.toLowerCase(), propName);
   }
 
   if (serverPropNames.size === 1 && serverPropNames.has('children')) {
-    content += describeExpandedElement(type, clientProps, indentation(indent));
+    content = describeExpandedElement(type, clientProps, open);
   } else {
+    const propIndent = indent + 1;
+    const describe = (propName: string, value: mixed) =>
+      describePropValue(
+        value,
+        maxRowLength - propIndent * 2 - propName.length - 1,
+      );
     for (const propName in clientProps) {
-      if (!clientProps.hasOwnProperty(propName)) {
+      if (!clientProps.hasOwnProperty(propName) || propName === 'children') {
         continue;
       }
-      if (propName === 'children') {
-        // Handled below.
-        continue;
-      }
-      const maxLength = maxRowLength - (indent + 1) * 2 - propName.length - 1;
-      const serverPropName = serverPropNames.get(propName.toLowerCase());
-      if (serverPropName !== undefined) {
-        serverPropNames.delete(propName.toLowerCase());
-        // There's a diff here.
-        const clientValue = clientProps[propName];
-        const serverValue = serverProps[serverPropName];
-        const clientPropValue = describePropValue(clientValue, maxLength);
-        const serverPropValue = describePropValue(serverValue, maxLength);
-        if (
-          typeof clientValue === 'object' &&
-          clientValue !== null &&
-          typeof serverValue === 'object' &&
-          serverValue !== null &&
-          objectName(clientValue) === 'Object' &&
-          objectName(serverValue) === 'Object' &&
-          // Only do the diff if the object has a lot of keys or was shortened.
-          (Object.keys(clientValue).length > 2 ||
-            Object.keys(serverValue).length > 2 ||
-            clientPropValue.indexOf('...') > -1 ||
-            serverPropValue.indexOf('...') > -1)
-        ) {
-          // We're comparing two plain objects. We can diff the nested objects instead.
-          content +=
-            indentation(indent + 1) +
-            propName +
-            '={{\n' +
-            describePropertiesDiff(clientValue, serverValue, indent + 2) +
-            indentation(indent + 1) +
-            '}}\n';
-        } else {
-          content +=
-            added(indent + 1) + propName + '=' + clientPropValue + '\n';
-          content +=
-            removed(indent + 1) + propName + '=' + serverPropValue + '\n';
-        }
-      } else {
-        // Considered equal.
+      const clientValue = clientProps[propName];
+      const clientPropValue = describe(propName, clientValue);
+      const lowerName = propName.toLowerCase();
+      const serverPropName = serverPropNames.get(lowerName);
+      if (serverPropName === undefined) {
+        // Taken as equal.
         content +=
-          indentation(indent + 1) +
+          rowStart(' ', propIndent) + propName + '=' + clientPropValue + '\n';
+        continue;
+      }
+      serverPropNames.delete(lowerName);
+      const serverValue = serverProps[serverPropName];
+      const serverPropValue = describe(propName, serverValue);
+      if (
+        typeof clientValue === 'object' &&
+        clientValue !== null &&
+        typeof serverValue === 'object' &&
+        serverValue !== null &&
+        objectName(clientValue) === 'Object' &&
+        objectName(serverValue) === 'Object' &&
+        // Plain objects are worth a nested diff when they are large or were shortened.
+        (Object.keys(clientValue).length > 2 ||
+          Object.keys(serverValue).length > 2 ||
+          clientPropValue.indexOf('...') > -1 ||
+          serverPropValue.indexOf('...') > -1)
+      ) {
+        content +=
+          rowStart(' ', propIndent) +
+          propName +
+          '={{\n' +
+          describePropertiesDiff(clientValue, serverValue, indent + 2) +
+          rowStart(' ', propIndent) +
+          '}}\n';
+      } else {
+        content +=
+          rowStart('+', propIndent) +
           propName +
           '=' +
-          describePropValue(clientProps[propName], maxLength) +
+          clientPropValue +
+          '\n' +
+          rowStart('-', propIndent) +
+          propName +
+          '=' +
+          serverPropValue +
           '\n';
       }
     }
-
     serverPropNames.forEach(propName => {
-      if (propName === 'children') {
-        // Handled below.
-        return;
+      if (propName !== 'children') {
+        content +=
+          rowStart('-', propIndent) +
+          propName +
+          '=' +
+          describe(propName, serverProps[propName]) +
+          '\n';
       }
-      const maxLength = maxRowLength - (indent + 1) * 2 - propName.length - 1;
-      content +=
-        removed(indent + 1) +
-        propName +
-        '=' +
-        describePropValue(serverProps[propName], maxLength) +
-        '\n';
     });
-
-    if (content === '') {
-      // No properties
-      content = indentation(indent) + '<' + type + '>\n';
-    } else {
-      // Had properties
-      content =
-        indentation(indent) +
-        '<' +
-        type +
-        '\n' +
-        content +
-        indentation(indent) +
-        '>\n';
-    }
+    content =
+      content === ''
+        ? open + '<' + type + '>\n'
+        : open + '<' + type + '\n' + content + open + '>\n';
   }
 
   const serverChildren = serverProps.children;
   const clientChildren = clientProps.children;
-  if (
-    typeof serverChildren === 'string' ||
-    typeof serverChildren === 'number' ||
-    typeof serverChildren === 'bigint'
-  ) {
-    // There's a diff of the children.
-    // $FlowFixMe[unsafe-addition]
-    const serverText = '' + serverChildren;
-    let clientText = '';
-    if (
-      typeof clientChildren === 'string' ||
-      typeof clientChildren === 'number' ||
-      typeof clientChildren === 'bigint'
-    ) {
-      // $FlowFixMe[unsafe-addition]
-      clientText = '' + clientChildren;
-    }
-    content += describeTextDiff(clientText, serverText, indent + 1);
-  } else if (
-    typeof clientChildren === 'string' ||
-    typeof clientChildren === 'number' ||
-    typeof clientChildren === 'bigint'
-  ) {
-    if (serverChildren == null) {
-      // This is a new string child.
-      // $FlowFixMe[unsafe-addition]
-      content += describeTextDiff('' + clientChildren, null, indent + 1);
-    } else {
-      // The client has children but it's not considered a difference from the server.
-      // $FlowFixMe[unsafe-addition]
-      content += describeTextDiff('' + clientChildren, undefined, indent + 1);
-    }
+  const clientText = isTextContent(clientChildren)
+    ? '' + (clientChildren as any)
+    : '';
+  if (isTextContent(serverChildren)) {
+    content += describeTextDiff(
+      clientText,
+      '' + (serverChildren as any),
+      indent + 1,
+    );
+  } else if (isTextContent(clientChildren)) {
+    // Text that the server lacks is new; beside other server children it is no difference.
+    content += describeTextDiff(
+      clientText,
+      serverChildren == null ? null : undefined,
+      indent + 1,
+    );
   }
   return content;
 }
 
 function describeSiblingFiber(fiber: Fiber, indent: number): string {
   const type = describeFiberType(fiber);
-  if (type === null) {
-    // Skip this type of fiber. We currently treat this as a fragment
-    // so it's just part of the parent's children.
-    let flatContent = '';
-    let childFiber = fiber.child;
-    while (childFiber) {
-      flatContent += describeSiblingFiber(childFiber, indent);
-      childFiber = childFiber.sibling;
-    }
-    return flatContent;
+  if (type !== null) {
+    return rowStart(' ', indent) + '<' + type + '>\n';
   }
-  return indentation(indent) + '<' + type + '>' + '\n';
+  let content = '';
+  for (let child = fiber.child; child; child = child.sibling) {
+    content += describeSiblingFiber(child, indent);
+  }
+  return content;
 }
 
 function describeNode(node: HydrationDiffNode, indent: number): string {
-  const skipToNode = findNotableNode(node, indent);
-  if (
-    skipToNode !== node &&
-    (node.children.length !== 1 || node.children[0] !== skipToNode)
+  // Long chains of single children that neither differ nor sit near a leaf collapse to "...".
+  let notable = node;
+  while (
+    notable.serverProps === undefined &&
+    notable.serverTail.length === 0 &&
+    notable.children.length === 1 &&
+    notable.distanceFromLeaf > 3 &&
+    notable.distanceFromLeaf > idealDepth - indent
   ) {
-    return indentation(indent) + '...\n' + describeNode(skipToNode, indent + 1);
+    notable = notable.children[0];
+  }
+  if (notable !== node && node.children[0] !== notable) {
+    return rowStart(' ', indent) + '...\n' + describeNode(notable, indent + 1);
   }
 
-  // Prefix with any server components for context
-  let parentContent = '';
-  const debugInfo = node.fiber._debugInfo;
+  const {fiber, serverProps, serverTail} = node;
+  let content = '';
+
+  // Server Components that rendered this fiber.
+  const debugInfo = fiber._debugInfo;
   if (debugInfo) {
     for (let i = 0; i < debugInfo.length; i++) {
-      const serverComponentName = debugInfo[i].name;
-      if (typeof serverComponentName === 'string') {
-        parentContent +=
-          indentation(indent) + '<' + serverComponentName + '>' + '\n';
-        indent++;
+      const name = debugInfo[i].name;
+      if (typeof name === 'string') {
+        content += rowStart(' ', indent++) + '<' + name + '>\n';
       }
     }
   }
 
-  // Self
-  let selfContent = '';
-
-  // We use the pending props since we might be generating a diff before the complete phase
-  // when something throws.
-  const clientProps = node.fiber.pendingProps;
-
-  if (node.fiber.tag === HostText) {
-    // Text Node
-    selfContent = describeTextDiff(clientProps, node.serverProps, indent);
-    indent++;
+  // The pending props: a diff may be asked for before the fiber completes.
+  const clientProps = fiber.pendingProps;
+  const type = describeFiberType(fiber);
+  if (fiber.tag === HostText) {
+    content += describeTextDiff(clientProps, serverProps, indent++);
+  } else if (type === null) {
+    // No row of its own.
+  } else if (serverProps === undefined) {
+    content += describeCollapsedElement(type, clientProps, indent++);
+  } else if (serverProps === null) {
+    content += describeExpandedElement(
+      type,
+      clientProps,
+      rowStart('+', indent++),
+    );
+  } else if (typeof serverProps === 'string') {
+    if (__DEV__) {
+      console.error(
+        'Should not have matched a non HostText fiber to a Text node. This is a bug in React.',
+      );
+    }
   } else {
-    const type = describeFiberType(node.fiber);
-    if (type !== null) {
-      // Element Node
-      if (node.serverProps === undefined) {
-        // Just a reference node for context.
-        selfContent = describeCollapsedElement(type, clientProps, indent);
-        indent++;
-      } else if (node.serverProps === null) {
-        selfContent = describeExpandedElement(type, clientProps, added(indent));
-        indent++;
-      } else if (typeof node.serverProps === 'string') {
-        if (__DEV__) {
-          console.error(
-            'Should not have matched a non HostText fiber to a Text node. This is a bug in React.',
-          );
-        }
-      } else {
-        selfContent = describeElementDiff(
-          type,
-          clientProps,
-          node.serverProps,
-          indent,
-        );
-        indent++;
-      }
-    }
+    content += describeElementDiff(type, clientProps, serverProps, indent++);
   }
 
-  // Compute children
-  let childContent = '';
-  let childFiber = node.fiber.child;
-  let diffIdx = 0;
-  while (childFiber && diffIdx < node.children.length) {
-    const childNode = node.children[diffIdx];
+  let childFiber = fiber.child;
+  let diffIndex = 0;
+  for (
+    ;
+    childFiber && diffIndex < node.children.length;
+    childFiber = childFiber.sibling
+  ) {
+    const childNode = node.children[diffIndex];
     if (childNode.fiber === childFiber) {
-      // This was a match in the diff.
-      childContent += describeNode(childNode, indent);
-      diffIdx++;
+      content += describeNode(childNode, indent);
+      diffIndex++;
     } else {
-      // This is an unrelated previous sibling.
-      childContent += describeSiblingFiber(childFiber, indent);
+      content += describeSiblingFiber(childFiber, indent);
     }
-    childFiber = childFiber.sibling;
   }
-
   if (childFiber && node.children.length > 0) {
-    // If we had any further siblings after the last mismatch, we can't be sure if it's
-    // actually a valid match since it might not have found a match. So we exclude next
-    // siblings to avoid confusion.
-    childContent += indentation(indent) + '...' + '\n';
+    // Siblings after the last compared child may or may not match: leave them out.
+    content += rowStart(' ', indent) + '...\n';
   }
 
-  // Deleted tail nodes
-  const serverTail = node.serverTail;
-  if (node.serverProps === null) {
+  if (serverProps === null) {
     indent--;
   }
   for (let i = 0; i < serverTail.length; i++) {
     const tailNode = serverTail[i];
-    if (typeof tailNode === 'string') {
-      // Removed text node
-      childContent +=
-        removed(indent) +
-        describeTextNode(tailNode, maxRowLength - indent * 2) +
-        '\n';
-    } else {
-      // Removed element
-      childContent += describeExpandedElement(
-        tailNode.type,
-        tailNode.props,
-        removed(indent),
-      );
-    }
+    content +=
+      typeof tailNode === 'string'
+        ? rowStart('-', indent) +
+          describeTextNode(tailNode, maxRowLength - indent * 2) +
+          '\n'
+        : describeExpandedElement(
+            tailNode.type,
+            tailNode.props,
+            rowStart('-', indent),
+          );
   }
-
-  return parentContent + selfContent + childContent;
+  return content;
 }
 
 export function describeDiff(rootNode: HydrationDiffNode): string {

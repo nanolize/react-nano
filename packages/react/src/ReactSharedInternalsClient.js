@@ -1,61 +1,38 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {Dispatcher} from 'react-reconciler/src/ReactInternalTypes';
-import type {AsyncDispatcher} from 'react-reconciler/src/ReactInternalTypes';
+// @flow
+import type {Dispatcher, AsyncDispatcher} from 'react-reconciler/src/ReactInternalTypes';
 import type {Transition} from './ReactStartTransition';
 import type {GestureProvider, GestureOptions} from 'shared/ReactTypes';
 
 import {enableGestureTransition} from 'shared/ReactFeatureFlags';
 
-type onStartTransitionFinish = (Transition, mixed) => void;
-type onStartGestureTransitionFinish = (
-  Transition,
-  GestureProvider,
-  ?GestureOptions,
-) => () => void;
+export type RendererTask = boolean => RendererTask | null;
 
 export type SharedStateClient = {
-  H: null | Dispatcher, // ReactCurrentDispatcher for Hooks
-  A: null | AsyncDispatcher, // ReactCurrentCache for Cache
-  T: null | Transition, // ReactCurrentBatchConfig for Transitions
-  S: null | onStartTransitionFinish,
-  G: null | onStartGestureTransitionFinish,
+  H: null | Dispatcher, // the current dispatcher of Hooks
+  A: null | AsyncDispatcher, // the current dispatcher of the cache
+  T: null | Transition, // the current Transition
+  S: null | ((Transition, mixed) => void), // called when a startTransition scope finishes
+  // called when a startGestureTransition scope finishes; returns the cancel function
+  G: null | ((Transition, GestureProvider, ?GestureOptions) => () => void),
 
-  // DEV-only
-
-  // ReactCurrentActQueue
+  // The rest is DEV only.
+  // Non-null inside an act scope, where renderers push their tasks instead of scheduling them.
   actQueue: null | Array<RendererTask>,
-
-  // When zero this means we're outside an async startTransition.
+  // How many async startTransition scopes are still running.
   asyncTransitions: number,
-
-  // Used to reproduce behavior of `batchedUpdates` in legacy mode.
+  // For batchedUpdates in legacy mode.
   isBatchingLegacy: boolean,
   didScheduleLegacyUpdate: boolean,
-
-  // Tracks whether something called `use` during the current batch of work.
-  // Determines whether we should yield to microtasks to unwrap already resolved
-  // promises without suspending.
+  // Whether `use` was called in the current batch of work; act then yields to microtasks to
+  // unwrap promises that have already resolved.
   didUsePromise: boolean,
-
-  // Track first uncaught error within this act
+  // Uncaught errors of the current act scope.
   thrownErrors: Array<mixed>,
-
-  // ReactDebugCurrentFrame
+  // Injected by the current renderer.
   getCurrentStack: null | (() => string),
-
-  // ReactOwnerStackReset
+  // Reset periodically; elements only get an owner stack up to ownerStackLimit.
   recentlyCreatedOwnerStacks: 0,
 };
-
-export type RendererTask = boolean => RendererTask | null;
 
 const ReactSharedInternals: SharedStateClient = {
   H: null,
@@ -66,7 +43,6 @@ const ReactSharedInternals: SharedStateClient = {
 if (enableGestureTransition) {
   ReactSharedInternals.G = null;
 }
-
 if (__DEV__) {
   ReactSharedInternals.actQueue = null;
   ReactSharedInternals.asyncTransitions = 0;
@@ -74,8 +50,7 @@ if (__DEV__) {
   ReactSharedInternals.didScheduleLegacyUpdate = false;
   ReactSharedInternals.didUsePromise = false;
   ReactSharedInternals.thrownErrors = [];
-  // Stack implementation injected by the current renderer.
-  ReactSharedInternals.getCurrentStack = null as null | (() => string);
+  ReactSharedInternals.getCurrentStack = null;
   ReactSharedInternals.recentlyCreatedOwnerStacks = 0;
 }
 

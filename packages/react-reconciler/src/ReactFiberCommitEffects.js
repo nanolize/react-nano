@@ -7,20 +7,7 @@
  * @flow
  */
 
-import type {
-  ViewTransitionProps,
-  ProfilerProps,
-  ProfilerPhase,
-} from 'shared/ReactTypes';
-import type {Fiber} from './ReactInternalTypes';
-import type {UpdateQueue} from './ReactFiberClassUpdateQueue';
-import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
-import type {HookFlags} from './ReactHookEffectTags';
-import type {FragmentInstanceType} from './ReactFiberConfig';
-import type {ViewTransitionState} from './ReactFiberViewTransitionComponent';
-
 import {getViewTransitionName} from './ReactFiberViewTransitionComponent';
-
 import {
   enableProfilerTimer,
   enableProfilerCommitHooks,
@@ -36,7 +23,6 @@ import {
   HostSingleton,
   ViewTransitionComponent,
 } from './ReactWorkTags';
-import {NoFlags} from './ReactFiberFlags';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import {resolveClassComponentProps} from './ReactFiberClassComponent';
 import {
@@ -59,7 +45,6 @@ import {
   setIsRunningInsertionEffect,
 } from './ReactFiberWorkLoop';
 import {
-  NoFlags as NoHookEffect,
   Layout as HookLayout,
   Insertion as HookInsertion,
   Passive as HookPassive,
@@ -82,589 +67,382 @@ import {
   callCreateInDEV,
   callDestroyInDEV,
 } from './ReactFiberCallUserSpace';
-
 import {runWithFiberInDEV} from './ReactCurrentFiber';
 
-function shouldProfile(current: Fiber): boolean {
-  return (
-    enableProfilerTimer &&
-    enableProfilerCommitHooks &&
-    (current.mode & ProfileMode) !== NoMode
+const shouldProfile = fiber =>
+  enableProfilerTimer &&
+  enableProfilerCommitHooks &&
+  (fiber.mode & ProfileMode) !== NoMode;
+
+// Calls fn(a, b, c, d); on a profiled fiber the time it takes is added to the fiber's effect duration.
+function measured(fiber, fn, a, b, c, d) {
+  if (!shouldProfile(fiber)) {
+    return fn(a, b, c, d);
+  }
+  try {
+    startEffectTimer();
+    return fn(a, b, c, d);
+  } finally {
+    recordEffectDuration(fiber);
+  }
+}
+
+// Calls fn(a, b, c, d) for `fiber`; what it throws goes to the nearest error boundary.
+function guarded(fiber, fn, a, b, c, d) {
+  try {
+    if (__DEV__) {
+      runWithFiberInDEV(fiber, fn, a, b, c, d);
+    } else {
+      fn(a, b, c, d);
+    }
+  } catch (error) {
+    captureCommitPhaseError(fiber, fiber.return, error);
+  }
+}
+
+// Scheduling profiler marks exist for passive and layout effects only.
+function markEffect(flags, markPassive, markLayout, fiber) {
+  if (enableSchedulingProfiler) {
+    if (flags & HookPassive) {
+      markPassive(fiber);
+    } else if (flags & HookLayout) {
+      markLayout(fiber);
+    }
+  }
+}
+
+function warnAboutEffectResult(finishedWork, effect, destroy) {
+  const hookName =
+    effect.tag & HookLayout
+      ? 'useLayoutEffect'
+      : effect.tag & HookInsertion
+        ? 'useInsertionEffect'
+        : 'useEffect';
+  let addendum;
+  if (destroy === null) {
+    addendum =
+      ' You returned null. If your effect does not require clean up, return undefined (or nothing).';
+  } else if (typeof destroy.then === 'function') {
+    addendum =
+      `\n\nIt looks like you wrote ${hookName}(async () => ...) or returned a Promise. ` +
+      'Instead, write the async function inside your effect and call it immediately:\n\n' +
+      `${hookName}(() => {\n` +
+      '  async function fetchData() {\n' +
+      '    // You can await here\n' +
+      '    const response = await MyAPI.getData(someId);\n' +
+      '    // ...\n' +
+      '  }\n' +
+      '  fetchData();\n' +
+      "}, [someId]); // Or [] if effect doesn't need props or state\n\n" +
+      'Learn more about data fetching with Hooks: https://react.dev/link/hooks-data-fetching';
+  } else {
+    addendum = ' You returned: ' + destroy;
+  }
+  runWithFiberInDEV(
+    finishedWork,
+    (name, detail) => {
+      console.error(
+        '%s must not return anything besides a function, which is used for clean-up.%s',
+        name,
+        detail,
+      );
+    },
+    hookName,
+    addendum,
   );
 }
 
-export function commitHookLayoutEffects(
-  finishedWork: Fiber,
-  hookFlags: HookFlags,
-) {
-  // At this point layout effects have already been destroyed (during mutation phase).
-  // This is done to prevent sibling component effects from interfering with each other,
-  // e.g. a destroy function in one component should never override a ref set
-  // by a create function in another component during the same commit.
-  if (shouldProfile(finishedWork)) {
-    startEffectTimer();
-    commitHookEffectListMount(hookFlags, finishedWork);
-    recordEffectDuration(finishedWork);
+function mountEffect(flags, finishedWork, effect) {
+  const isInsertion = (flags & HookInsertion) !== 0;
+  markEffect(
+    flags,
+    markComponentPassiveEffectMountStarted,
+    markComponentLayoutEffectMountStarted,
+    finishedWork,
+  );
+
+  let destroy;
+  if (__DEV__) {
+    if (isInsertion) {
+      setIsRunningInsertionEffect(true);
+    }
+    destroy = runWithFiberInDEV(finishedWork, callCreateInDEV, effect);
+    if (isInsertion) {
+      setIsRunningInsertionEffect(false);
+    }
   } else {
-    commitHookEffectListMount(hookFlags, finishedWork);
+    const inst = effect.inst;
+    destroy = inst.destroy = (0, effect.create)();
+  }
+
+  markEffect(
+    flags,
+    markComponentPassiveEffectMountStopped,
+    markComponentLayoutEffectMountStopped,
+  );
+
+  if (__DEV__ && destroy !== undefined && typeof destroy !== 'function') {
+    warnAboutEffectResult(finishedWork, effect, destroy);
   }
 }
 
-export function commitHookLayoutUnmountEffects(
-  finishedWork: Fiber,
-  nearestMountedAncestor: null | Fiber,
-  hookFlags: HookFlags,
-) {
-  // Layout effects are destroyed during the mutation phase so that all
-  // destroy functions for all fibers are called before any create functions.
-  // This prevents sibling component effects from interfering with each other,
-  // e.g. a destroy function in one component should never override a ref set
-  // by a create function in another component during the same commit.
-  if (shouldProfile(finishedWork)) {
-    startEffectTimer();
-    commitHookEffectListUnmount(
-      hookFlags,
-      finishedWork,
-      nearestMountedAncestor,
-    );
-    recordEffectDuration(finishedWork);
-  } else {
-    commitHookEffectListUnmount(
-      hookFlags,
-      finishedWork,
-      nearestMountedAncestor,
-    );
-  }
-}
-
-export function commitHookEffectListMount(
-  flags: HookFlags,
-  finishedWork: Fiber,
-) {
+// The effects whose tag has all of `flags` fire, in the order of the list. `lastEffect`
+// closes a circular list.
+export function commitHookEffectListMount(flags, finishedWork) {
   try {
-    const updateQueue: FunctionComponentUpdateQueue | null =
-      finishedWork.updateQueue as any;
-    const lastEffect = updateQueue !== null ? updateQueue.lastEffect : null;
-    if (lastEffect !== null) {
-      const firstEffect = lastEffect.next;
-      let effect = firstEffect;
+    const queue = finishedWork.updateQueue;
+    const last = queue !== null ? queue.lastEffect : null;
+    if (last !== null) {
+      let effect = last;
       do {
-        if ((effect.tag & flags) === flags) {
-          if (enableSchedulingProfiler) {
-            if ((flags & HookPassive) !== NoHookEffect) {
-              markComponentPassiveEffectMountStarted(finishedWork);
-            } else if ((flags & HookLayout) !== NoHookEffect) {
-              markComponentLayoutEffectMountStarted(finishedWork);
-            }
-          }
-
-          // Mount
-          let destroy;
-          if (__DEV__) {
-            if ((flags & HookInsertion) !== NoHookEffect) {
-              setIsRunningInsertionEffect(true);
-            }
-            destroy = runWithFiberInDEV(finishedWork, callCreateInDEV, effect);
-            if ((flags & HookInsertion) !== NoHookEffect) {
-              setIsRunningInsertionEffect(false);
-            }
-          } else {
-            const create = effect.create;
-            const inst = effect.inst;
-            destroy = create();
-            inst.destroy = destroy;
-          }
-
-          if (enableSchedulingProfiler) {
-            if ((flags & HookPassive) !== NoHookEffect) {
-              markComponentPassiveEffectMountStopped();
-            } else if ((flags & HookLayout) !== NoHookEffect) {
-              markComponentLayoutEffectMountStopped();
-            }
-          }
-
-          if (__DEV__) {
-            if (destroy !== undefined && typeof destroy !== 'function') {
-              let hookName;
-              if ((effect.tag & HookLayout) !== NoFlags) {
-                hookName = 'useLayoutEffect';
-              } else if ((effect.tag & HookInsertion) !== NoFlags) {
-                hookName = 'useInsertionEffect';
-              } else {
-                hookName = 'useEffect';
-              }
-              let addendum;
-              // $FlowFixMe[invalid-compare]
-              if (destroy === null) {
-                addendum =
-                  ' You returned null. If your effect does not require clean ' +
-                  'up, return undefined (or nothing).';
-                // $FlowFixMe[incompatible-type] (@poteto) this check is safe on arbitrary non-null/void objects
-              } else if (typeof destroy.then === 'function') {
-                addendum =
-                  '\n\nIt looks like you wrote ' +
-                  hookName +
-                  '(async () => ...) or returned a Promise. ' +
-                  'Instead, write the async function inside your effect ' +
-                  'and call it immediately:\n\n' +
-                  hookName +
-                  '(() => {\n' +
-                  '  async function fetchData() {\n' +
-                  '    // You can await here\n' +
-                  '    const response = await MyAPI.getData(someId);\n' +
-                  '    // ...\n' +
-                  '  }\n' +
-                  '  fetchData();\n' +
-                  `}, [someId]); // Or [] if effect doesn't need props or state\n\n` +
-                  'Learn more about data fetching with Hooks: https://react.dev/link/hooks-data-fetching';
-              } else {
-                // $FlowFixMe[unsafe-addition] (@poteto)
-                addendum = ' You returned: ' + destroy;
-              }
-              runWithFiberInDEV(
-                finishedWork,
-                (n, a) => {
-                  console.error(
-                    '%s must not return anything besides a function, ' +
-                      'which is used for clean-up.%s',
-                    n,
-                    a,
-                  );
-                },
-                hookName,
-                addendum,
-              );
-            }
-          }
-        }
         effect = effect.next;
-      } while (effect !== firstEffect);
+        if ((effect.tag & flags) === flags) {
+          mountEffect(flags, finishedWork, effect);
+        }
+      } while (effect !== last);
     }
   } catch (error) {
     captureCommitPhaseError(finishedWork, finishedWork.return, error);
   }
 }
 
+function unmountEffect(flags, finishedWork, nearestMountedAncestor, destroy) {
+  const isInsertion = (flags & HookInsertion) !== 0;
+  markEffect(
+    flags,
+    markComponentPassiveEffectUnmountStarted,
+    markComponentLayoutEffectUnmountStarted,
+    finishedWork,
+  );
+
+  if (__DEV__) {
+    if (isInsertion) {
+      setIsRunningInsertionEffect(true);
+    }
+    runWithFiberInDEV(
+      finishedWork,
+      callDestroyInDEV,
+      finishedWork,
+      nearestMountedAncestor,
+      destroy,
+    );
+    if (isInsertion) {
+      setIsRunningInsertionEffect(false);
+    }
+  } else {
+    try {
+      destroy();
+    } catch (error) {
+      captureCommitPhaseError(finishedWork, nearestMountedAncestor, error);
+    }
+  }
+
+  markEffect(
+    flags,
+    markComponentPassiveEffectUnmountStopped,
+    markComponentLayoutEffectUnmountStopped,
+  );
+}
+
 export function commitHookEffectListUnmount(
-  flags: HookFlags,
-  finishedWork: Fiber,
-  nearestMountedAncestor: Fiber | null,
+  flags,
+  finishedWork,
+  nearestMountedAncestor,
 ) {
   try {
-    const updateQueue: FunctionComponentUpdateQueue | null =
-      finishedWork.updateQueue as any;
-    const lastEffect = updateQueue !== null ? updateQueue.lastEffect : null;
-    if (lastEffect !== null) {
-      const firstEffect = lastEffect.next;
-      let effect = firstEffect;
+    const queue = finishedWork.updateQueue;
+    const last = queue !== null ? queue.lastEffect : null;
+    if (last !== null) {
+      let effect = last;
       do {
+        effect = effect.next;
         if ((effect.tag & flags) === flags) {
-          // Unmount
           const inst = effect.inst;
           const destroy = inst.destroy;
           if (destroy !== undefined) {
             inst.destroy = undefined;
-            if (enableSchedulingProfiler) {
-              if ((flags & HookPassive) !== NoHookEffect) {
-                markComponentPassiveEffectUnmountStarted(finishedWork);
-              } else if ((flags & HookLayout) !== NoHookEffect) {
-                markComponentLayoutEffectUnmountStarted(finishedWork);
-              }
-            }
-
-            if (__DEV__) {
-              if ((flags & HookInsertion) !== NoHookEffect) {
-                setIsRunningInsertionEffect(true);
-              }
-            }
-            safelyCallDestroy(finishedWork, nearestMountedAncestor, destroy);
-            if (__DEV__) {
-              if ((flags & HookInsertion) !== NoHookEffect) {
-                setIsRunningInsertionEffect(false);
-              }
-            }
-
-            if (enableSchedulingProfiler) {
-              if ((flags & HookPassive) !== NoHookEffect) {
-                markComponentPassiveEffectUnmountStopped();
-              } else if ((flags & HookLayout) !== NoHookEffect) {
-                markComponentLayoutEffectUnmountStopped();
-              }
-            }
+            unmountEffect(flags, finishedWork, nearestMountedAncestor, destroy);
           }
         }
-        effect = effect.next;
-      } while (effect !== firstEffect);
+      } while (effect !== last);
     }
   } catch (error) {
     captureCommitPhaseError(finishedWork, finishedWork.return, error);
   }
 }
 
-export function commitHookPassiveMountEffects(
-  finishedWork: Fiber,
-  hookFlags: HookFlags,
+function commitHookMountEffects(finishedWork, hookFlags) {
+  measured(finishedWork, commitHookEffectListMount, hookFlags, finishedWork);
+}
+
+function commitHookUnmountEffects(
+  finishedWork,
+  nearestMountedAncestor,
+  hookFlags,
 ) {
-  if (shouldProfile(finishedWork)) {
-    startEffectTimer();
-    commitHookEffectListMount(hookFlags, finishedWork);
-    recordEffectDuration(finishedWork);
+  measured(
+    finishedWork,
+    commitHookEffectListUnmount,
+    hookFlags,
+    finishedWork,
+    nearestMountedAncestor,
+  );
+}
+
+export {
+  commitHookMountEffects as commitHookLayoutEffects,
+  commitHookMountEffects as commitHookPassiveMountEffects,
+  commitHookUnmountEffects as commitHookLayoutUnmountEffects,
+  commitHookUnmountEffects as commitHookPassiveUnmountEffects,
+};
+
+// DEV: the instance should still hold what was memoized when `phase` begins.
+function warnIfInstanceDiverged(finishedWork, phase) {
+  if (
+    finishedWork.type.defaultProps ||
+    'ref' in finishedWork.memoizedProps ||
+    didWarnAboutReassigningProps
+  ) {
+    return;
+  }
+  const instance = finishedWork.stateNode;
+  const check = (field, memoized) => {
+    if (instance[field] !== memoized) {
+      console.error(
+        `Expected %s ${field} to match memoized ${field} before ${phase}. ` +
+          'This might either be because of a bug in React, or because ' +
+          `a component reassigns its own \`this.${field}\`. Please file an issue.`,
+        getComponentNameFromFiber(finishedWork) || 'instance',
+      );
+    }
+  };
+  check('props', finishedWork.memoizedProps);
+  check('state', finishedWork.memoizedState);
+}
+
+function callDidMount(finishedWork, instance) {
+  if (__DEV__) {
+    runWithFiberInDEV(
+      finishedWork,
+      callComponentDidMountInDEV,
+      finishedWork,
+      instance,
+    );
   } else {
-    commitHookEffectListMount(hookFlags, finishedWork);
+    try {
+      instance.componentDidMount();
+    } catch (error) {
+      captureCommitPhaseError(finishedWork, finishedWork.return, error);
+    }
   }
 }
 
-export function commitHookPassiveUnmountEffects(
-  finishedWork: Fiber,
-  nearestMountedAncestor: null | Fiber,
-  hookFlags: HookFlags,
-) {
-  if (shouldProfile(finishedWork)) {
-    startEffectTimer();
-    commitHookEffectListUnmount(
-      hookFlags,
+function callDidUpdate(finishedWork, instance, prevProps, prevState) {
+  const snapshot = instance.__reactInternalSnapshotBeforeUpdate;
+  if (__DEV__) {
+    runWithFiberInDEV(
       finishedWork,
-      nearestMountedAncestor,
+      callComponentDidUpdateInDEV,
+      finishedWork,
+      instance,
+      prevProps,
+      prevState,
+      snapshot,
     );
-    recordEffectDuration(finishedWork);
   } else {
-    commitHookEffectListUnmount(
-      hookFlags,
-      finishedWork,
-      nearestMountedAncestor,
-    );
+    try {
+      instance.componentDidUpdate(prevProps, prevState, snapshot);
+    } catch (error) {
+      captureCommitPhaseError(finishedWork, finishedWork.return, error);
+    }
   }
 }
 
-export function commitClassLayoutLifecycles(
-  finishedWork: Fiber,
-  current: Fiber | null,
-) {
+export function commitClassLayoutLifecycles(finishedWork, current) {
   const instance = finishedWork.stateNode;
   if (current === null) {
-    // We could update instance props and state here,
-    // but instead we rely on them being set during last render.
-    // TODO: revisit this when we implement resuming.
     if (__DEV__) {
-      if (
-        !finishedWork.type.defaultProps &&
-        !('ref' in finishedWork.memoizedProps) &&
-        !didWarnAboutReassigningProps
-      ) {
-        if (instance.props !== finishedWork.memoizedProps) {
-          console.error(
-            'Expected %s props to match memoized props before ' +
-              'componentDidMount. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.props`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-        if (instance.state !== finishedWork.memoizedState) {
-          console.error(
-            'Expected %s state to match memoized state before ' +
-              'componentDidMount. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.state`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-      }
+      warnIfInstanceDiverged(finishedWork, 'componentDidMount');
     }
-    if (shouldProfile(finishedWork)) {
-      startEffectTimer();
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          callComponentDidMountInDEV,
-          finishedWork,
-          instance,
-        );
-      } else {
-        try {
-          instance.componentDidMount();
-        } catch (error) {
-          captureCommitPhaseError(finishedWork, finishedWork.return, error);
-        }
-      }
-      recordEffectDuration(finishedWork);
-    } else {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          callComponentDidMountInDEV,
-          finishedWork,
-          instance,
-        );
-      } else {
-        try {
-          instance.componentDidMount();
-        } catch (error) {
-          captureCommitPhaseError(finishedWork, finishedWork.return, error);
-        }
-      }
-    }
+    measured(finishedWork, callDidMount, finishedWork, instance);
   } else {
     const prevProps = resolveClassComponentProps(
       finishedWork.type,
       current.memoizedProps,
     );
-    const prevState = current.memoizedState;
-    // We could update instance props and state here,
-    // but instead we rely on them being set during last render.
-    // TODO: revisit this when we implement resuming.
     if (__DEV__) {
-      if (
-        !finishedWork.type.defaultProps &&
-        !('ref' in finishedWork.memoizedProps) &&
-        !didWarnAboutReassigningProps
-      ) {
-        if (instance.props !== finishedWork.memoizedProps) {
-          console.error(
-            'Expected %s props to match memoized props before ' +
-              'componentDidUpdate. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.props`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-        if (instance.state !== finishedWork.memoizedState) {
-          console.error(
-            'Expected %s state to match memoized state before ' +
-              'componentDidUpdate. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.state`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-      }
+      warnIfInstanceDiverged(finishedWork, 'componentDidUpdate');
     }
-    if (shouldProfile(finishedWork)) {
-      startEffectTimer();
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          callComponentDidUpdateInDEV,
-          finishedWork,
-          instance,
-          prevProps,
-          prevState,
-          instance.__reactInternalSnapshotBeforeUpdate,
-        );
-      } else {
-        try {
-          instance.componentDidUpdate(
-            prevProps,
-            prevState,
-            instance.__reactInternalSnapshotBeforeUpdate,
-          );
-        } catch (error) {
-          captureCommitPhaseError(finishedWork, finishedWork.return, error);
-        }
-      }
-      recordEffectDuration(finishedWork);
-    } else {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          callComponentDidUpdateInDEV,
-          finishedWork,
-          instance,
-          prevProps,
-          prevState,
-          instance.__reactInternalSnapshotBeforeUpdate,
-        );
-      } else {
-        try {
-          instance.componentDidUpdate(
-            prevProps,
-            prevState,
-            instance.__reactInternalSnapshotBeforeUpdate,
-          );
-        } catch (error) {
-          captureCommitPhaseError(finishedWork, finishedWork.return, error);
-        }
-      }
-    }
+    measured(
+      finishedWork,
+      callDidUpdate,
+      finishedWork,
+      instance,
+      prevProps,
+      current.memoizedState,
+    );
   }
 }
 
-export function commitClassDidMount(finishedWork: Fiber) {
-  // TODO: Check for LayoutStatic flag
+export function commitClassDidMount(finishedWork) {
   const instance = finishedWork.stateNode;
   if (typeof instance.componentDidMount === 'function') {
+    callDidMount(finishedWork, instance);
+  }
+}
+
+export function commitClassCallbacks(finishedWork) {
+  const updateQueue = finishedWork.updateQueue;
+  if (updateQueue !== null) {
     if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        callComponentDidMountInDEV,
-        finishedWork,
-        instance,
-      );
-    } else {
-      try {
-        instance.componentDidMount();
-      } catch (error) {
-        captureCommitPhaseError(finishedWork, finishedWork.return, error);
-      }
+      warnIfInstanceDiverged(finishedWork, 'processing the update queue');
     }
+    guarded(finishedWork, commitCallbacks, updateQueue, finishedWork.stateNode);
   }
 }
 
-export function commitClassCallbacks(finishedWork: Fiber) {
-  // TODO: I think this is now always non-null by the time it reaches the
-  // commit phase. Consider removing the type check.
-  const updateQueue: UpdateQueue<mixed> | null =
-    finishedWork.updateQueue as any;
+export function commitClassHiddenCallbacks(finishedWork) {
+  const updateQueue = finishedWork.updateQueue;
   if (updateQueue !== null) {
-    const instance = finishedWork.stateNode;
-    if (__DEV__) {
-      if (
-        !finishedWork.type.defaultProps &&
-        !('ref' in finishedWork.memoizedProps) &&
-        !didWarnAboutReassigningProps
-      ) {
-        if (instance.props !== finishedWork.memoizedProps) {
-          console.error(
-            'Expected %s props to match memoized props before ' +
-              'processing the update queue. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.props`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-        if (instance.state !== finishedWork.memoizedState) {
-          console.error(
-            'Expected %s state to match memoized state before ' +
-              'processing the update queue. ' +
-              'This might either be because of a bug in React, or because ' +
-              'a component reassigns its own `this.state`. ' +
-              'Please file an issue.',
-            getComponentNameFromFiber(finishedWork) || 'instance',
-          );
-        }
-      }
-    }
-    // We could update instance props and state here,
-    // but instead we rely on them being set during last render.
-    // TODO: revisit this when we implement resuming.
-    try {
-      if (__DEV__) {
-        runWithFiberInDEV(finishedWork, commitCallbacks, updateQueue, instance);
-      } else {
-        commitCallbacks(updateQueue, instance);
-      }
-    } catch (error) {
-      captureCommitPhaseError(finishedWork, finishedWork.return, error);
-    }
+    guarded(
+      finishedWork,
+      commitHiddenCallbacks,
+      updateQueue,
+      finishedWork.stateNode,
+    );
   }
 }
 
-export function commitClassHiddenCallbacks(finishedWork: Fiber) {
-  // Commit any callbacks that would have fired while the component
-  // was hidden.
-  const updateQueue: UpdateQueue<mixed> | null =
-    finishedWork.updateQueue as any;
+export function commitRootCallbacks(finishedWork) {
+  const updateQueue = finishedWork.updateQueue;
   if (updateQueue !== null) {
-    const instance = finishedWork.stateNode;
-    try {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          commitHiddenCallbacks,
-          updateQueue,
-          instance,
-        );
-      } else {
-        commitHiddenCallbacks(updateQueue, instance);
-      }
-    } catch (error) {
-      captureCommitPhaseError(finishedWork, finishedWork.return, error);
-    }
-  }
-}
-
-export function commitRootCallbacks(finishedWork: Fiber) {
-  // TODO: I think this is now always non-null by the time it reaches the
-  // commit phase. Consider removing the type check.
-  const updateQueue: UpdateQueue<mixed> | null =
-    finishedWork.updateQueue as any;
-  if (updateQueue !== null) {
+    // The callbacks of root.render() are called with the root's first child instance, if any.
+    const child = finishedWork.child;
     let instance = null;
-    if (finishedWork.child !== null) {
-      switch (finishedWork.child.tag) {
-        case HostSingleton:
-        case HostComponent:
-          instance = getPublicInstance(finishedWork.child.stateNode);
-          break;
-        case ClassComponent:
-          instance = finishedWork.child.stateNode;
-          break;
+    if (child !== null) {
+      const tag = child.tag;
+      if (tag === HostSingleton || tag === HostComponent) {
+        instance = getPublicInstance(child.stateNode);
+      } else if (tag === ClassComponent) {
+        instance = child.stateNode;
       }
     }
-    try {
-      if (__DEV__) {
-        runWithFiberInDEV(finishedWork, commitCallbacks, updateQueue, instance);
-      } else {
-        commitCallbacks(updateQueue, instance);
-      }
-    } catch (error) {
-      captureCommitPhaseError(finishedWork, finishedWork.return, error);
-    }
+    guarded(finishedWork, commitCallbacks, updateQueue, instance);
   }
 }
 
-let didWarnAboutUndefinedSnapshotBeforeUpdate: Set<mixed> | null = null;
-if (__DEV__) {
-  didWarnAboutUndefinedSnapshotBeforeUpdate = new Set();
-}
+const warnedUndefinedSnapshot = new Set();
 
-function callGetSnapshotBeforeUpdates(
-  instance: any,
-  prevProps: any,
-  prevState: any,
-) {
+function callGetSnapshotBeforeUpdates(instance, prevProps, prevState) {
   return instance.getSnapshotBeforeUpdate(prevProps, prevState);
 }
 
-export function commitClassSnapshot(finishedWork: Fiber, current: Fiber) {
+export function commitClassSnapshot(finishedWork, current) {
   const prevProps = current.memoizedProps;
   const prevState = current.memoizedState;
   const instance = finishedWork.stateNode;
-  // We could update instance props and state here,
-  // but instead we rely on them being set during last render.
-  // TODO: revisit this when we implement resuming.
   if (__DEV__) {
-    if (
-      !finishedWork.type.defaultProps &&
-      !('ref' in finishedWork.memoizedProps) &&
-      !didWarnAboutReassigningProps
-    ) {
-      if (instance.props !== finishedWork.memoizedProps) {
-        console.error(
-          'Expected %s props to match memoized props before ' +
-            'getSnapshotBeforeUpdate. ' +
-            'This might either be because of a bug in React, or because ' +
-            'a component reassigns its own `this.props`. ' +
-            'Please file an issue.',
-          getComponentNameFromFiber(finishedWork) || 'instance',
-        );
-      }
-      if (instance.state !== finishedWork.memoizedState) {
-        console.error(
-          'Expected %s state to match memoized state before ' +
-            'getSnapshotBeforeUpdate. ' +
-            'This might either be because of a bug in React, or because ' +
-            'a component reassigns its own `this.state`. ' +
-            'Please file an issue.',
-          getComponentNameFromFiber(finishedWork) || 'instance',
-        );
-      }
-    }
+    warnIfInstanceDiverged(finishedWork, 'getSnapshotBeforeUpdate');
   }
   try {
     const resolvedPrevProps = resolveClassComponentProps(
@@ -680,14 +458,12 @@ export function commitClassSnapshot(finishedWork: Fiber, current: Fiber) {
         resolvedPrevProps,
         prevState,
       );
-      const didWarnSet =
-        didWarnAboutUndefinedSnapshotBeforeUpdate as any as Set<mixed>;
-      if (snapshot === undefined && !didWarnSet.has(finishedWork.type)) {
-        didWarnSet.add(finishedWork.type);
+      const type = finishedWork.type;
+      if (snapshot === undefined && !warnedUndefinedSnapshot.has(type)) {
+        warnedUndefinedSnapshot.add(type);
         runWithFiberInDEV(finishedWork, () => {
           console.error(
-            '%s.getSnapshotBeforeUpdate(): A snapshot value (or null) ' +
-              'must be returned. You have returned undefined.',
+            '%s.getSnapshotBeforeUpdate(): A snapshot value (or null) must be returned. You have returned undefined.',
             getComponentNameFromFiber(finishedWork),
           );
         });
@@ -705,126 +481,93 @@ export function commitClassSnapshot(finishedWork: Fiber, current: Fiber) {
   }
 }
 
-// Capture errors so they don't interrupt unmounting.
+function callWillUnmount(current, nearestMountedAncestor, instance) {
+  if (__DEV__) {
+    runWithFiberInDEV(
+      current,
+      callComponentWillUnmountInDEV,
+      current,
+      nearestMountedAncestor,
+      instance,
+    );
+  } else {
+    try {
+      instance.componentWillUnmount();
+    } catch (error) {
+      captureCommitPhaseError(current, nearestMountedAncestor, error);
+    }
+  }
+}
+
 export function safelyCallComponentWillUnmount(
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-  instance: any,
+  current,
+  nearestMountedAncestor,
+  instance,
 ) {
   instance.props = resolveClassComponentProps(
     current.type,
     current.memoizedProps,
   );
   instance.state = current.memoizedState;
-  if (shouldProfile(current)) {
-    startEffectTimer();
-    if (__DEV__) {
-      runWithFiberInDEV(
-        current,
-        callComponentWillUnmountInDEV,
-        current,
-        nearestMountedAncestor,
-        instance,
-      );
-    } else {
-      try {
-        instance.componentWillUnmount();
-      } catch (error) {
-        captureCommitPhaseError(current, nearestMountedAncestor, error);
+  measured(current, callWillUnmount, current, nearestMountedAncestor, instance);
+}
+
+// What a ref to this fiber points at.
+function getRefTarget(finishedWork) {
+  const stateNode = finishedWork.stateNode;
+  switch (finishedWork.tag) {
+    case HostHoistable:
+    case HostSingleton:
+    case HostComponent:
+      return getPublicInstance(stateNode);
+    case ViewTransitionComponent:
+      if (enableViewTransition) {
+        // The ref object is replaced whenever the transition name changes.
+        const name = getViewTransitionName(finishedWork.memoizedProps, stateNode);
+        if (stateNode.ref === null || stateNode.ref.name !== name) {
+          stateNode.ref = createViewTransitionInstance(name);
+        }
+        return stateNode.ref;
       }
-    }
-    recordEffectDuration(current);
-  } else {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        current,
-        callComponentWillUnmountInDEV,
-        current,
-        nearestMountedAncestor,
-        instance,
-      );
-    } else {
-      try {
-        instance.componentWillUnmount();
-      } catch (error) {
-        captureCommitPhaseError(current, nearestMountedAncestor, error);
+      return stateNode;
+    case Fragment:
+      if (stateNode === null) {
+        finishedWork.stateNode = createFragmentInstance(finishedWork);
       }
-    }
+      return finishedWork.stateNode;
+    default:
+      return stateNode;
   }
 }
 
-function commitAttachRef(finishedWork: Fiber) {
+function callRefAndKeepCleanup(finishedWork, ref, target) {
+  finishedWork.refCleanup = ref(target);
+}
+
+function commitAttachRef(finishedWork) {
   const ref = finishedWork.ref;
-  if (ref !== null) {
-    let instanceToUse;
-    switch (finishedWork.tag) {
-      case HostHoistable:
-      case HostSingleton:
-      case HostComponent:
-        instanceToUse = getPublicInstance(finishedWork.stateNode);
-        break;
-      case ViewTransitionComponent: {
-        if (enableViewTransition) {
-          const instance: ViewTransitionState = finishedWork.stateNode;
-          const props: ViewTransitionProps = finishedWork.memoizedProps;
-          const name = getViewTransitionName(props, instance);
-          if (instance.ref === null || instance.ref.name !== name) {
-            instance.ref = createViewTransitionInstance(name);
-          }
-          instanceToUse = instance.ref;
-          break;
-        }
-        instanceToUse = finishedWork.stateNode;
-        break;
-      }
-      case Fragment: {
-        const instance: null | FragmentInstanceType = finishedWork.stateNode;
-        if (instance === null) {
-          finishedWork.stateNode = createFragmentInstance(finishedWork);
-        }
-        instanceToUse = finishedWork.stateNode;
-        break;
-      }
-      default:
-        instanceToUse = finishedWork.stateNode;
-    }
-    if (typeof ref === 'function') {
-      if (shouldProfile(finishedWork)) {
-        try {
-          startEffectTimer();
-          finishedWork.refCleanup = ref(instanceToUse);
-        } finally {
-          recordEffectDuration(finishedWork);
-        }
-      } else {
-        finishedWork.refCleanup = ref(instanceToUse);
-      }
-    } else {
-      if (__DEV__) {
-        // TODO: We should move these warnings to happen during the render
-        // phase (markRef).
-        if (typeof ref === 'string') {
-          console.error('String refs are no longer supported.');
-        } else if (!ref.hasOwnProperty('current')) {
-          console.error(
-            'Unexpected ref object provided for %s. ' +
-              'Use either a ref-setter function or React.createRef().',
-            getComponentNameFromFiber(finishedWork),
-          );
-        }
-      }
-
-      // $FlowFixMe[incompatible-use] unable to narrow type to the non-function case
-      ref.current = instanceToUse;
+  if (ref === null) {
+    return;
+  }
+  const target = getRefTarget(finishedWork);
+  if (typeof ref === 'function') {
+    measured(finishedWork, callRefAndKeepCleanup, finishedWork, ref, target);
+    return;
+  }
+  if (__DEV__) {
+    if (typeof ref === 'string') {
+      console.error('String refs are no longer supported.');
+    } else if (!ref.hasOwnProperty('current')) {
+      console.error(
+        'Unexpected ref object provided for %s. Use either a ref-setter function or React.createRef().',
+        getComponentNameFromFiber(finishedWork),
+      );
     }
   }
+  ref.current = target;
 }
 
-// Capture errors so they don't interrupt mounting.
-export function safelyAttachRef(
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-) {
+export function safelyAttachRef(current, nearestMountedAncestor) {
   try {
     if (__DEV__) {
       runWithFiberInDEV(current, commitAttachRef, current);
@@ -836,207 +579,121 @@ export function safelyAttachRef(
   }
 }
 
-export function safelyDetachRef(
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-) {
-  const ref = current.ref;
-  const refCleanup = current.refCleanup;
-
-  if (ref !== null) {
-    if (typeof refCleanup === 'function') {
-      try {
-        if (shouldProfile(current)) {
-          try {
-            startEffectTimer();
-            if (__DEV__) {
-              runWithFiberInDEV(current, refCleanup);
-            } else {
-              refCleanup();
-            }
-          } finally {
-            recordEffectDuration(current);
-          }
-        } else {
-          if (__DEV__) {
-            runWithFiberInDEV(current, refCleanup);
-          } else {
-            refCleanup();
-          }
-        }
-      } catch (error) {
-        captureCommitPhaseError(current, nearestMountedAncestor, error);
-      } finally {
-        // `refCleanup` has been called. Nullify all references to it to prevent double invocation.
-        current.refCleanup = null;
-        const finishedWork = current.alternate;
-        if (finishedWork != null) {
-          finishedWork.refCleanup = null;
-        }
-      }
-    } else if (typeof ref === 'function') {
-      try {
-        if (shouldProfile(current)) {
-          try {
-            startEffectTimer();
-            if (__DEV__) {
-              runWithFiberInDEV(current, ref, null) as void;
-            } else {
-              ref(null);
-            }
-          } finally {
-            recordEffectDuration(current);
-          }
-        } else {
-          if (__DEV__) {
-            runWithFiberInDEV(current, ref, null) as void;
-          } else {
-            ref(null);
-          }
-        }
-      } catch (error) {
-        captureCommitPhaseError(current, nearestMountedAncestor, error);
-      }
-    } else {
-      // $FlowFixMe[incompatible-use] unable to narrow type to RefObject
-      ref.current = null;
-    }
-  }
-}
-
-function safelyCallDestroy(
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-  destroy: (() => void) | (({...}) => void),
-  resource?: {...} | void | null,
-) {
-  // $FlowFixMe[extra-arg] @poteto this is safe either way because the extra arg is ignored if it's not a CRUD effect
-  const destroy_ = resource == null ? destroy : destroy.bind(null, resource);
+function callRefCleanup(current, refCleanup) {
   if (__DEV__) {
-    runWithFiberInDEV(
-      current,
-      callDestroyInDEV,
-      current,
-      nearestMountedAncestor,
-      destroy_,
-    );
+    runWithFiberInDEV(current, refCleanup);
   } else {
-    try {
-      // $FlowFixMe[incompatible-type](incompatible-call) Already bound to resource
-      destroy_();
-    } catch (error) {
-      captureCommitPhaseError(current, nearestMountedAncestor, error);
+    refCleanup();
+  }
+}
+
+function callRefWithNull(current, ref) {
+  if (__DEV__) {
+    runWithFiberInDEV(current, ref, null);
+  } else {
+    ref(null);
+  }
+}
+
+export function safelyDetachRef(current, nearestMountedAncestor) {
+  const ref = current.ref;
+  if (ref === null) {
+    return;
+  }
+  const refCleanup = current.refCleanup;
+  const hasCleanup = typeof refCleanup === 'function';
+  if (!hasCleanup && typeof ref !== 'function') {
+    ref.current = null;
+    return;
+  }
+  try {
+    // A callback ref that returned a cleanup function is not called again with null.
+    if (hasCleanup) {
+      measured(current, callRefCleanup, current, refCleanup);
+    } else {
+      measured(current, callRefWithNull, current, ref);
+    }
+  } catch (error) {
+    captureCommitPhaseError(current, nearestMountedAncestor, error);
+  } finally {
+    if (hasCleanup) {
+      current.refCleanup = null;
+      const alternate = current.alternate;
+      if (alternate != null) {
+        alternate.refCleanup = null;
+      }
     }
   }
 }
 
-function commitProfiler(
-  finishedWork: Fiber,
-  current: Fiber | null,
-  commitStartTime: number,
-  effectDuration: number,
-) {
-  const {id, onCommit, onRender} = finishedWork.memoizedProps as ProfilerProps;
-
-  let phase: ProfilerPhase = current === null ? 'mount' : 'update';
-  if (enableProfilerNestedUpdatePhase) {
-    if (isCurrentUpdateNested()) {
-      phase = 'nested-update';
-    }
+function getProfilerPhase(current) {
+  if (enableProfilerNestedUpdatePhase && isCurrentUpdateNested()) {
+    return 'nested-update';
   }
+  return current === null ? 'mount' : 'update';
+}
 
+function commitProfiler(finishedWork, current, commitStartTime, effectDuration) {
+  const {id, onCommit, onRender} = finishedWork.memoizedProps;
+  const phase = getProfilerPhase(current);
   if (typeof onRender === 'function') {
     onRender(
       id,
       phase,
-      // $FlowFixMe[incompatible-type]: This should be always a number in profiling mode
       finishedWork.actualDuration,
-      // $FlowFixMe[incompatible-type]: This should be always a number in profiling mode
       finishedWork.treeBaseDuration,
-      // $FlowFixMe[incompatible-type]: This should be always a number in profiling mode
       finishedWork.actualStartTime,
       commitStartTime,
     );
   }
-
-  if (enableProfilerCommitHooks) {
-    if (typeof onCommit === 'function') {
-      onCommit(id, phase, effectDuration, commitStartTime);
-    }
+  if (enableProfilerCommitHooks && typeof onCommit === 'function') {
+    onCommit(id, phase, effectDuration, commitStartTime);
   }
 }
 
 export function commitProfilerUpdate(
-  finishedWork: Fiber,
-  current: Fiber | null,
-  commitStartTime: number,
-  effectDuration: number,
+  finishedWork,
+  current,
+  commitStartTime,
+  effectDuration,
 ) {
   if (enableProfilerTimer) {
-    try {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          finishedWork,
-          commitProfiler,
-          finishedWork,
-          current,
-          commitStartTime,
-          effectDuration,
-        );
-      } else {
-        commitProfiler(finishedWork, current, commitStartTime, effectDuration);
-      }
-    } catch (error) {
-      captureCommitPhaseError(finishedWork, finishedWork.return, error);
-    }
+    guarded(
+      finishedWork,
+      commitProfiler,
+      finishedWork,
+      current,
+      commitStartTime,
+      effectDuration,
+    );
   }
 }
 
 function commitProfilerPostCommitImpl(
-  finishedWork: Fiber,
-  current: Fiber | null,
-  commitStartTime: number,
-  passiveEffectDuration: number,
-): void {
+  finishedWork,
+  current,
+  commitStartTime,
+  passiveEffectDuration,
+) {
   const {id, onPostCommit} = finishedWork.memoizedProps;
-
-  let phase = current === null ? 'mount' : 'update';
-  if (enableProfilerNestedUpdatePhase) {
-    if (isCurrentUpdateNested()) {
-      phase = 'nested-update';
-    }
-  }
-
+  const phase = getProfilerPhase(current);
   if (typeof onPostCommit === 'function') {
     onPostCommit(id, phase, passiveEffectDuration, commitStartTime);
   }
 }
 
 export function commitProfilerPostCommit(
-  finishedWork: Fiber,
-  current: Fiber | null,
-  commitStartTime: number,
-  passiveEffectDuration: number,
+  finishedWork,
+  current,
+  commitStartTime,
+  passiveEffectDuration,
 ) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitProfilerPostCommitImpl,
-        finishedWork,
-        current,
-        commitStartTime,
-        passiveEffectDuration,
-      );
-    } else {
-      commitProfilerPostCommitImpl(
-        finishedWork,
-        current,
-        commitStartTime,
-        passiveEffectDuration,
-      );
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+  guarded(
+    finishedWork,
+    commitProfilerPostCommitImpl,
+    finishedWork,
+    current,
+    commitStartTime,
+    passiveEffectDuration,
+  );
 }

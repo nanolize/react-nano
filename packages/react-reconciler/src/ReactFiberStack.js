@@ -11,56 +11,36 @@ import type {Fiber} from './ReactInternalTypes';
 
 export type StackCursor<T> = {current: T};
 
-const valueStack: Array<any> = [];
+// One stack for all cursors: push saves the cursor's previous value, pop restores it.
+const savedValues: Array<any> = [];
+const pushers: Array<Fiber | null> = [];
+let top = -1;
 
-let fiberStack: Array<Fiber | null>;
-
-if (__DEV__) {
-  fiberStack = [];
+export function createCursor<T>(defaultValue: T): StackCursor<T> {
+  return {current: defaultValue};
 }
 
-let index = -1;
-
-function createCursor<T>(defaultValue: T): StackCursor<T> {
-  return {
-    current: defaultValue,
-  };
-}
-
-function pop<T>(cursor: StackCursor<T>, fiber: Fiber): void {
-  if (index < 0) {
+export function pop<T>(cursor: StackCursor<T>, fiber: Fiber): void {
+  if (top < 0) {
     if (__DEV__) {
       console.error('Unexpected pop.');
     }
     return;
   }
-
   if (__DEV__) {
-    if (fiber !== fiberStack[index]) {
+    if (pushers[top] !== fiber) {
       console.error('Unexpected Fiber popped.');
     }
+    pushers[top] = null;
   }
-
-  cursor.current = valueStack[index];
-
-  valueStack[index] = null;
-
-  if (__DEV__) {
-    fiberStack[index] = null;
-  }
-
-  index--;
+  cursor.current = savedValues[top];
+  savedValues[top--] = null;
 }
 
-function push<T>(cursor: StackCursor<T>, value: T, fiber: Fiber): void {
-  index++;
-
-  valueStack[index] = cursor.current;
-
+export function push<T>(cursor: StackCursor<T>, value: T, fiber: Fiber): void {
+  savedValues[++top] = cursor.current;
   if (__DEV__) {
-    fiberStack[index] = fiber;
+    pushers[top] = fiber;
   }
-
   cursor.current = value;
 }
-export {createCursor, pop, push};

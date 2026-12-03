@@ -1,126 +1,51 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {DOMEventName} from '../../events/DOMEventNames';
-import type {Fiber} from 'react-reconciler/src/ReactInternalTypes';
-import type {AnyNativeEvent} from '../../events/PluginModuleType';
-import type {DispatchQueue} from '../DOMPluginEventSystem';
-import type {EventSystemFlags} from '../EventSystemFlags';
-import type {ReactSyntheticEvent} from '../ReactSyntheticEventType';
-
 import {
-  SyntheticEvent,
-  SyntheticKeyboardEvent,
-  SyntheticFocusEvent,
-  SyntheticMouseEvent,
-  SyntheticDragEvent,
-  SyntheticTouchEvent,
-  SyntheticAnimationEvent,
-  SyntheticTransitionEvent,
-  SyntheticUIEvent,
-  SyntheticWheelEvent,
-  SyntheticClipboardEvent,
-  SyntheticPointerEvent,
-  SyntheticSubmitEvent,
-  SyntheticToggleEvent,
+  SyntheticEvent, SyntheticKeyboardEvent, SyntheticFocusEvent, SyntheticMouseEvent,
+  SyntheticDragEvent, SyntheticTouchEvent, SyntheticAnimationEvent, SyntheticTransitionEvent,
+  SyntheticUIEvent, SyntheticWheelEvent, SyntheticClipboardEvent, SyntheticPointerEvent,
+  SyntheticSubmitEvent, SyntheticToggleEvent,
 } from '../../events/SyntheticEvent';
-
 import {
-  ANIMATION_CANCEL,
-  ANIMATION_END,
-  ANIMATION_ITERATION,
-  ANIMATION_START,
-  TRANSITION_CANCEL,
-  TRANSITION_END,
-  TRANSITION_RUN,
-  TRANSITION_START,
+  ANIMATION_CANCEL, ANIMATION_END, ANIMATION_ITERATION, ANIMATION_START, TRANSITION_CANCEL,
+  TRANSITION_END, TRANSITION_RUN, TRANSITION_START,
 } from '../DOMEventNames';
-import {
-  topLevelEventsToReactNames,
-  registerSimpleEvents,
-} from '../DOMEventProperties';
-import {
-  accumulateSinglePhaseListeners,
-  accumulateEventHandleNonManagedNodeListeners,
-} from '../DOMPluginEventSystem';
-import {
-  IS_EVENT_HANDLE_NON_MANAGED_NODE,
-  IS_CAPTURE_PHASE,
-} from '../EventSystemFlags';
-
+import {topLevelEventsToReactNames, registerSimpleEvents} from '../DOMEventProperties';
+import {accumulateSinglePhaseListeners, accumulateEventHandleNonManagedNodeListeners} from '../DOMPluginEventSystem';
+import {IS_EVENT_HANDLE_NON_MANAGED_NODE, IS_CAPTURE_PHASE} from '../EventSystemFlags';
 import getEventCharCode from '../getEventCharCode';
-
 import {enableCreateEventHandleAPI} from 'shared/ReactFeatureFlags';
 
-function extractEvents(
-  dispatchQueue: DispatchQueue,
-  domEventName: DOMEventName,
-  targetInst: null | Fiber,
-  nativeEvent: AnyNativeEvent,
-  nativeEventTarget: null | EventTarget,
-  eventSystemFlags: EventSystemFlags,
-  targetContainer: EventTarget,
-): void {
-  const reactName = topLevelEventsToReactNames.get(domEventName);
-  if (reactName === undefined) {
-    return;
-  }
-  let SyntheticEventCtor = SyntheticEvent;
-  let reactEventType: string = domEventName;
+// undefined for the two native events that Firefox fires and React does not pass on.
+function getEventConstructor(domEventName, nativeEvent) {
   switch (domEventName) {
     case 'keypress':
-      // Firefox creates a keypress event for function keys too. This removes
-      // the unwanted keypress events. Enter is however both printable and
-      // non-printable. One would expect Tab to be as well (but it isn't).
-      // TODO: Fixed in https://bugzilla.mozilla.org/show_bug.cgi?id=968056. Can
-      // probably remove.
-      if (getEventCharCode(nativeEvent as any as KeyboardEvent) === 0) {
+      // A keypress of a function key.
+      if (getEventCharCode(nativeEvent) === 0) {
         return;
       }
-    /* falls through */
+    // falls through
     case 'keydown':
     case 'keyup':
-      SyntheticEventCtor = SyntheticKeyboardEvent;
-      break;
+      return SyntheticKeyboardEvent;
     case 'focusin':
-      reactEventType = 'focus';
-      SyntheticEventCtor = SyntheticFocusEvent;
-      break;
     case 'focusout':
-      reactEventType = 'blur';
-      SyntheticEventCtor = SyntheticFocusEvent;
-      break;
     case 'beforeblur':
     case 'afterblur':
-      SyntheticEventCtor = SyntheticFocusEvent;
-      break;
+      return SyntheticFocusEvent;
     case 'click':
-      // Firefox creates a click event on right mouse clicks. This removes the
-      // unwanted click events.
-      // TODO: Fixed in https://phabricator.services.mozilla.com/D26793. Can
-      // probably remove.
+      // A click of the right mouse button.
       if (nativeEvent.button === 2) {
         return;
       }
-    /* falls through */
+    // falls through
     case 'auxclick':
     case 'dblclick':
     case 'mousedown':
     case 'mousemove':
     case 'mouseup':
-    // TODO: Disabled elements should not respond to mouse events
-    /* falls through */
     case 'mouseout':
     case 'mouseover':
     case 'contextmenu':
-      SyntheticEventCtor = SyntheticMouseEvent;
-      break;
+      return SyntheticMouseEvent;
     case 'drag':
     case 'dragend':
     case 'dragenter':
@@ -129,38 +54,31 @@ function extractEvents(
     case 'dragover':
     case 'dragstart':
     case 'drop':
-      SyntheticEventCtor = SyntheticDragEvent;
-      break;
+      return SyntheticDragEvent;
     case 'touchcancel':
     case 'touchend':
     case 'touchmove':
     case 'touchstart':
-      SyntheticEventCtor = SyntheticTouchEvent;
-      break;
+      return SyntheticTouchEvent;
     case ANIMATION_CANCEL:
     case ANIMATION_END:
     case ANIMATION_ITERATION:
     case ANIMATION_START:
-      SyntheticEventCtor = SyntheticAnimationEvent;
-      break;
+      return SyntheticAnimationEvent;
     case TRANSITION_CANCEL:
     case TRANSITION_END:
     case TRANSITION_RUN:
     case TRANSITION_START:
-      SyntheticEventCtor = SyntheticTransitionEvent;
-      break;
+      return SyntheticTransitionEvent;
     case 'scroll':
     case 'scrollend':
-      SyntheticEventCtor = SyntheticUIEvent;
-      break;
+      return SyntheticUIEvent;
     case 'wheel':
-      SyntheticEventCtor = SyntheticWheelEvent;
-      break;
+      return SyntheticWheelEvent;
     case 'copy':
     case 'cut':
     case 'paste':
-      SyntheticEventCtor = SyntheticClipboardEvent;
-      break;
+      return SyntheticClipboardEvent;
     case 'gotpointercapture':
     case 'lostpointercapture':
     case 'pointercancel':
@@ -169,80 +87,53 @@ function extractEvents(
     case 'pointerout':
     case 'pointerover':
     case 'pointerup':
-      SyntheticEventCtor = SyntheticPointerEvent;
-      break;
+      return SyntheticPointerEvent;
     case 'submit':
-      SyntheticEventCtor = SyntheticSubmitEvent;
-      break;
+      return SyntheticSubmitEvent;
     case 'toggle':
     case 'beforetoggle':
-      // MDN claims <details> should not receive ToggleEvent contradicting the spec: https://html.spec.whatwg.org/multipage/indices.html#event-toggle
-      SyntheticEventCtor = SyntheticToggleEvent;
-      break;
+      return SyntheticToggleEvent;
     default:
-      // Unknown event. This is used by createEventHandle.
-      break;
+      // Among them the event types that only createEventHandle knows.
+      return SyntheticEvent;
   }
+}
+
+export {registerSimpleEvents as registerEvents};
+
+export function extractEvents(
+  dispatchQueue, domEventName, targetInst, nativeEvent, nativeEventTarget, eventSystemFlags,
+  targetContainer,
+) {
+  const reactName = topLevelEventsToReactNames.get(domEventName);
+  if (reactName === undefined) {
+    return;
+  }
+  const SyntheticEventCtor = getEventConstructor(domEventName, nativeEvent);
+  if (SyntheticEventCtor === undefined) {
+    return;
+  }
+  const reactEventType =
+    domEventName === 'focusin' ? 'focus' : domEventName === 'focusout' ? 'blur' : domEventName;
 
   const inCapturePhase = (eventSystemFlags & IS_CAPTURE_PHASE) !== 0;
-  if (
-    enableCreateEventHandleAPI &&
-    eventSystemFlags & IS_EVENT_HANDLE_NON_MANAGED_NODE
-  ) {
-    const listeners = accumulateEventHandleNonManagedNodeListeners(
-      // TODO: this cast may not make sense for events like
-      // "focus" where React listens to e.g. "focusin".
-      reactEventType as any as DOMEventName,
-      targetContainer,
-      inCapturePhase,
-    );
-    if (listeners.length > 0) {
-      // Intentionally create event lazily.
-      const event: ReactSyntheticEvent = new SyntheticEventCtor(
-        reactName,
-        reactEventType,
-        null,
-        nativeEvent,
-        nativeEventTarget,
-      );
-      dispatchQueue.push({event, listeners});
-    }
+  let listeners;
+  if (enableCreateEventHandleAPI && eventSystemFlags & IS_EVENT_HANDLE_NON_MANAGED_NODE) {
+    listeners = accumulateEventHandleNonManagedNodeListeners(reactEventType, targetContainer, inCapturePhase);
   } else {
-    // Some events don't bubble in the browser.
-    // In the past, React has always bubbled them, but this can be surprising.
-    // We're going to try aligning closer to the browser behavior by not bubbling
-    // them in React either. We'll start by not bubbling onScroll, and then expand.
+    // These do not bubble in the browser, and so not in React either.
     const accumulateTargetOnly =
       !inCapturePhase &&
-      // TODO: ideally, we'd eventually add all events from
-      // nonDelegatedEvents list in DOMPluginEventSystem.
-      // Then we can remove this special list.
-      // This is a breaking change that can wait until React 18.
       (domEventName === 'scroll' ||
         domEventName === 'scrollend' ||
         domEventName === 'toggle' ||
         domEventName === 'beforetoggle');
-
-    const listeners = accumulateSinglePhaseListeners(
-      targetInst,
-      reactName,
-      nativeEvent.type,
-      inCapturePhase,
-      accumulateTargetOnly,
-      nativeEvent,
+    listeners = accumulateSinglePhaseListeners(
+      targetInst, reactName, nativeEvent.type, inCapturePhase, accumulateTargetOnly, nativeEvent,
     );
-    if (listeners.length > 0) {
-      // Intentionally create event lazily.
-      const event: ReactSyntheticEvent = new SyntheticEventCtor(
-        reactName,
-        reactEventType,
-        null,
-        nativeEvent,
-        nativeEventTarget,
-      );
-      dispatchQueue.push({event, listeners});
-    }
+  }
+  if (listeners.length > 0) {
+    const event = new SyntheticEventCtor(reactName, reactEventType, null, nativeEvent, nativeEventTarget);
+    dispatchQueue.push({event, listeners});
   }
 }
-
-export {registerSimpleEvents as registerEvents, extractEvents};

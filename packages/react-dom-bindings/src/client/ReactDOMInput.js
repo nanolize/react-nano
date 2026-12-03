@@ -1,13 +1,3 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-// TODO: direct imports like some-package/src/* are bad. Fix me.
 import {getCurrentFiberOwnerNameInDevOrNull} from 'react-reconciler/src/ReactCurrentFiber';
 
 import {getFiberCurrentPropsFromNode} from './ReactDOMComponentTree';
@@ -18,388 +8,243 @@ import {
   enableHydrationChangeEvent,
 } from 'shared/ReactFeatureFlags';
 import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
-
-import type {ToStringValue} from './ToStringValue';
 import escapeSelectorAttributeValueInsideDoubleQuotes from './escapeSelectorAttributeValueInsideDoubleQuotes';
 import {queueChangeEvent} from '../events/ReactDOMEventReplaying';
 
-let didWarnValueDefaultValue = false;
-let didWarnCheckedDefaultChecked = false;
+const didWarnBoth = {};
 
-/**
- * Implements an <input> host component that allows setting these optional
- * props: `checked`, `value`, `defaultChecked`, and `defaultValue`.
- *
- * If `checked` or `value` are not supplied (or null/undefined), user actions
- * that affect the checked state or value will trigger updates to the element.
- *
- * If they are supplied (and not null/undefined), the rendered element will not
- * trigger updates to the element. Instead, the props must change in order for
- * the rendered element to be updated.
- *
- * The rendered element will be initialized as unchecked (or `defaultChecked`)
- * with an empty value (or `defaultValue`).
- *
- * See http://www.w3.org/TR/2012/WD-html5-20121025/the-input-element.html
- */
-
-export function validateInputProps(element: Element, props: Object) {
+export function validateInputProps(element, props) {
   if (__DEV__) {
-    // Normally we check for undefined and null the same, but explicitly specifying both
-    // properties, at all is probably worth warning for. We could move this either direction
-    // and just make it ok to pass null or just check hasOwnProperty.
-    if (
-      props.checked !== undefined &&
-      props.defaultChecked !== undefined &&
-      !didWarnCheckedDefaultChecked
-    ) {
-      console.error(
-        '%s contains an input of type %s with both checked and defaultChecked props. ' +
-          'Input elements must be either controlled or uncontrolled ' +
-          '(specify either the checked prop, or the defaultChecked prop, but not ' +
-          'both). Decide between using a controlled or uncontrolled input ' +
-          'element and remove one of these props. More info: ' +
-          'https://react.dev/link/controlled-components',
-        getCurrentFiberOwnerNameInDevOrNull() || 'A component',
-        props.type,
-      );
-      didWarnCheckedDefaultChecked = true;
-    }
-    if (
-      props.value !== undefined &&
-      props.defaultValue !== undefined &&
-      !didWarnValueDefaultValue
-    ) {
-      console.error(
-        '%s contains an input of type %s with both value and defaultValue props. ' +
-          'Input elements must be either controlled or uncontrolled ' +
-          '(specify either the value prop, or the defaultValue prop, but not ' +
-          'both). Decide between using a controlled or uncontrolled input ' +
-          'element and remove one of these props. More info: ' +
-          'https://react.dev/link/controlled-components',
-        getCurrentFiberOwnerNameInDevOrNull() || 'A component',
-        props.type,
-      );
-      didWarnValueDefaultValue = true;
-    }
+    [
+      ['checked', 'defaultChecked'],
+      ['value', 'defaultValue'],
+    ].forEach(([controlled, uncontrolled]) => {
+      if (
+        props[controlled] !== undefined &&
+        props[uncontrolled] !== undefined &&
+        !didWarnBoth[controlled]
+      ) {
+        didWarnBoth[controlled] = true;
+        console.error(
+          `%s contains an input of type %s with both ${controlled} and ${uncontrolled} props. ` +
+            'Input elements must be either controlled or uncontrolled ' +
+            `(specify either the ${controlled} prop, or the ${uncontrolled} prop, but not ` +
+            'both). Decide between using a controlled or uncontrolled input ' +
+            'element and remove one of these props. More info: ' +
+            'https://react.dev/link/controlled-components',
+          getCurrentFiberOwnerNameInDevOrNull() || 'A component',
+          props.type,
+        );
+      }
+    });
   }
 }
 
-export function updateInput(
-  element: Element,
-  value: ?string,
-  defaultValue: ?string,
-  lastDefaultValue: ?string,
-  checked: ?boolean,
-  defaultChecked: ?boolean,
-  type: ?string,
-  name: ?string,
-) {
-  const node: HTMLInputElement = element as any;
-
-  // Temporarily disconnect the input from any radio buttons.
-  // Changing the type or name as the same time as changing the checked value
-  // needs to be atomically applied. We can only ensure that by disconnecting
-  // the name while do the mutations and then reapply the name after that's done.
-  node.name = '';
-
+function isAttributeValue(value, attributeName) {
+  const type = typeof value;
   if (
-    type != null &&
-    typeof type !== 'function' &&
-    typeof type !== 'symbol' &&
-    typeof type !== 'boolean'
+    value == null ||
+    type === 'function' ||
+    type === 'symbol' ||
+    type === 'boolean'
   ) {
-    if (__DEV__) {
-      checkAttributeStringCoercion(type, 'type');
-    }
-    node.type = type;
+    return false;
+  }
+  if (__DEV__) {
+    checkAttributeStringCoercion(value, attributeName);
+  }
+  return true;
+}
+
+const stringify = value => toString(getToStringValue(value));
+
+function setDefaultValue(node, value) {
+  const text = toString(value);
+  if (node.defaultValue !== text) {
+    node.defaultValue = text;
+  }
+}
+
+function toChecked(checked) {
+  return (
+    typeof checked !== 'function' && typeof checked !== 'symbol' && !!checked
+  );
+}
+
+export function updateInput(
+  element,
+  value,
+  defaultValue,
+  lastDefaultValue,
+  checked,
+  defaultChecked,
+  type,
+  name,
+) {
+  // The name is taken away while type and checked change, so that the change
+  // reaches the radio group in one step, and is put back at the end.
+  element.name = '';
+
+  if (isAttributeValue(type, 'type')) {
+    element.type = type;
   } else {
-    node.removeAttribute('type');
+    element.removeAttribute('type');
   }
 
   if (value != null) {
-    if (type === 'number') {
-      if (
-        // "" == 0, so a cleared field wouldn't otherwise be restored to 0.
-        // $FlowFixMe[incompatible-type]
-        // $FlowFixMe[invalid-compare]
-        (value === 0 && node.value === '') ||
-        // We explicitly want to coerce to number here if possible, so that
-        // other spellings of the same number (e.g. "0.0" mid-edit) aren't
-        // clobbered while the user types.
-        // eslint-disable-next-line
-        node.value != (value as any)
-      ) {
-        node.value = toString(getToStringValue(value));
-      }
-    } else if (node.value !== toString(getToStringValue(value))) {
-      node.value = toString(getToStringValue(value));
+    // A number input is compared as a number, so that another spelling of the
+    // same number ("0.0" while typing) is left alone; "" == 0 needs its own test.
+    if (
+      type === 'number'
+        ? (value === 0 && element.value === '') ||
+          // eslint-disable-next-line
+          element.value != value
+        : element.value !== stringify(value)
+    ) {
+      element.value = stringify(value);
     }
   } else if (type === 'submit' || type === 'reset') {
-    // Submit/reset inputs need the attribute removed completely to avoid
-    // blank-text buttons.
-    node.removeAttribute('value');
+    // An empty value attribute would blank the button's label.
+    element.removeAttribute('value');
   }
 
-  if (disableInputAttributeSyncing) {
-    // When not syncing the value attribute, React only assigns a new value
-    // whenever the defaultValue React prop has changed. When not present,
-    // React does nothing
-    if (defaultValue != null) {
-      setDefaultValue(node, getToStringValue(defaultValue));
-    } else if (lastDefaultValue != null) {
-      node.removeAttribute('value');
-    }
-  } else {
-    // When syncing the value attribute, the value comes from a cascade of
-    // properties:
-    //  1. The value React property
-    //  2. The defaultValue React property
-    //  3. Otherwise there should be no change
-    if (value != null) {
-      if (
-        type === 'number' &&
-        // We explicitly want to coerce to number here if possible.
+  if (!disableInputAttributeSyncing && value != null) {
+    // A number input shows what is displayed; a value the browser sanitized
+    // to "" is not equal and takes the React value.
+    setDefaultValue(
+      element,
+      getToStringValue(
         // eslint-disable-next-line
-        node.value == (value as any)
-      ) {
-        // node.value may be a different spelling of the same number (e.g.
-        // "0.0" for 0). Mirror what's displayed, like the value setter does.
-        // Not redundant with the assignment above: browsers sanitize invalid
-        // assigned values to "", in which case we sync the React value below.
-        setDefaultValue(node, getToStringValue(node.value));
-      } else {
-        setDefaultValue(node, getToStringValue(value));
-      }
-    } else if (defaultValue != null) {
-      setDefaultValue(node, getToStringValue(defaultValue));
-    } else if (lastDefaultValue != null) {
-      node.removeAttribute('value');
-    }
+        type === 'number' && element.value == value ? element.value : value,
+      ),
+    );
+  } else if (defaultValue != null) {
+    setDefaultValue(element, getToStringValue(defaultValue));
+  } else if (lastDefaultValue != null) {
+    element.removeAttribute('value');
   }
 
   if (disableInputAttributeSyncing) {
-    // When not syncing the checked attribute, the attribute is directly
-    // controllable from the defaultValue React property. It needs to be
-    // updated as new props come in.
     if (defaultChecked == null) {
-      node.removeAttribute('checked');
+      element.removeAttribute('checked');
     } else {
-      node.defaultChecked = !!defaultChecked;
+      element.defaultChecked = !!defaultChecked;
     }
-  } else {
-    // When syncing the checked attribute, it only changes when it needs
-    // to be removed, such as transitioning from a checkbox into a text input
-    if (checked == null && defaultChecked != null) {
-      node.defaultChecked = !!defaultChecked;
-    }
+  } else if (checked == null && defaultChecked != null) {
+    element.defaultChecked = !!defaultChecked;
   }
 
   if (checked != null) {
-    // Important to set this even if it's not a change in order to update input
-    // value tracking with radio buttons
-    // TODO: Should really update input value tracking for the whole radio
-    // button group in an effect or something (similar to #27024)
-    node.checked =
+    // Assigned even when unchanged: it updates the value tracking of radio buttons.
+    element.checked =
       checked && typeof checked !== 'function' && typeof checked !== 'symbol';
   }
 
-  if (
-    name != null &&
-    typeof name !== 'function' &&
-    typeof name !== 'symbol' &&
-    typeof name !== 'boolean'
-  ) {
-    if (__DEV__) {
-      checkAttributeStringCoercion(name, 'name');
-    }
-    node.name = toString(getToStringValue(name));
+  if (isAttributeValue(name, 'name')) {
+    element.name = stringify(name);
   } else {
-    node.removeAttribute('name');
+    element.removeAttribute('name');
   }
 }
 
 export function initInput(
-  element: Element,
-  value: ?string,
-  defaultValue: ?string,
-  checked: ?boolean,
-  defaultChecked: ?boolean,
-  type: ?string,
-  name: ?string,
-  isHydrating: boolean,
+  element,
+  value,
+  defaultValue,
+  checked,
+  defaultChecked,
+  type,
+  name,
+  isHydrating,
 ) {
-  const node: HTMLInputElement = element as any;
-
-  if (
-    type != null &&
-    typeof type !== 'function' &&
-    typeof type !== 'symbol' &&
-    typeof type !== 'boolean'
-  ) {
-    if (__DEV__) {
-      checkAttributeStringCoercion(type, 'type');
-    }
-    node.type = type;
+  if (isAttributeValue(type, 'type')) {
+    element.type = type;
   }
 
   if (value != null || defaultValue != null) {
     const isButton = type === 'submit' || type === 'reset';
-
-    // Avoid setting value attribute on submit/reset inputs as it overrides the
-    // default value provided by the browser. See: #12872
-    if (isButton && (value === undefined || value === null)) {
-      // We track the value just in case it changes type later on.
-      track(element as any);
+    // A value attribute on submit/reset would override the browser's label.
+    if (isButton && value == null) {
+      track(element);
       return;
     }
 
-    const defaultValueStr =
-      defaultValue != null ? toString(getToStringValue(defaultValue)) : '';
-    const initialValue =
-      value != null ? toString(getToStringValue(value)) : defaultValueStr;
+    const defaultText = defaultValue != null ? stringify(defaultValue) : '';
+    const initialText = value != null ? stringify(value) : defaultText;
 
-    // Do not assign value if it is already set. This prevents user text input
-    // from being lost during SSR hydration.
+    // While hydrating the value stays, so that what the user typed is kept.
     if (!isHydrating || enableHydrationChangeEvent) {
       if (disableInputAttributeSyncing) {
-        // When not syncing the value attribute, the value property points
-        // directly to the React prop. Only assign it if it exists.
-        if (value != null) {
-          // Always assign on buttons so that it is possible to assign an
-          // empty string to clear button text.
-          //
-          // Otherwise, do not re-assign the value property if is empty. This
-          // potentially avoids a DOM write and prevents Firefox (~60.0.1) from
-          // prematurely marking required inputs as invalid. Equality is compared
-          // to the current value in case the browser provided value is not an
-          // empty string.
-          if (isButton || toString(getToStringValue(value)) !== node.value) {
-            node.value = toString(getToStringValue(value));
-          }
+        // Buttons always take the value, so that "" can clear their text.
+        if (value != null && (isButton || initialText !== element.value)) {
+          element.value = initialText;
         }
-      } else {
-        // When syncing the value attribute, the value property should use
-        // the wrapperState._initialValue property. This uses:
-        //
-        //   1. The value React property when present
-        //   2. The defaultValue React property when present
-        //   3. An empty string
-        if (initialValue !== node.value) {
-          node.value = initialValue;
-        }
+      } else if (initialText !== element.value) {
+        element.value = initialText;
       }
     }
 
-    if (disableInputAttributeSyncing) {
-      // When not syncing the value attribute, assign the value attribute
-      // directly from the defaultValue React property (when present)
-      if (defaultValue != null) {
-        node.defaultValue = defaultValueStr;
-      }
-    } else {
-      // Otherwise, the value attribute is synchronized to the property,
-      // so we assign defaultValue to the same thing as the value property
-      // assignment step above.
-      node.defaultValue = initialValue;
+    if (!disableInputAttributeSyncing) {
+      element.defaultValue = initialText;
+    } else if (defaultValue != null) {
+      element.defaultValue = defaultText;
     }
   }
 
-  // Normally, we'd just do `node.checked = node.checked` upon initial mount, less this bug
-  // this is needed to work around a chrome bug where setting defaultChecked
-  // will sometimes influence the value of checked (even after detachment).
-  // Reference: https://bugs.chromium.org/p/chromium/issues/detail?id=608416
-  // We need to temporarily unset name to avoid disrupting radio button groups.
+  const initialChecked = toChecked(checked != null ? checked : defaultChecked);
+  // eslint-disable-next-line no-self-assign
+  element.checked =
+    isHydrating && !enableHydrationChangeEvent
+      ? element.checked
+      : initialChecked;
 
-  const checkedOrDefault = checked != null ? checked : defaultChecked;
-  // TODO: This 'function' or 'symbol' check isn't replicated in other places
-  // so this semantic is inconsistent.
-  const initialChecked =
-    typeof checkedOrDefault !== 'function' &&
-    typeof checkedOrDefault !== 'symbol' &&
-    !!checkedOrDefault;
-
-  if (isHydrating && !enableHydrationChangeEvent) {
-    // Detach .checked from .defaultChecked but leave user input alone
-    node.checked = node.checked;
-  } else {
-    node.checked = !!initialChecked;
+  // Toggling defaultChecked first works around Chrome letting it change checked.
+  if (!disableInputAttributeSyncing) {
+    element.defaultChecked = !element.defaultChecked;
+    element.defaultChecked = initialChecked;
+  } else if (defaultChecked != null) {
+    element.defaultChecked = !element.defaultChecked;
+    element.defaultChecked = !!defaultChecked;
   }
 
-  if (disableInputAttributeSyncing) {
-    // Only assign the checked attribute if it is defined. This saves
-    // a DOM write when controlling the checked attribute isn't needed
-    // (text inputs, submit/reset)
-    if (defaultChecked != null) {
-      node.defaultChecked = !node.defaultChecked;
-      node.defaultChecked = !!defaultChecked;
-    }
-  } else {
-    // When syncing the checked attribute, both the checked property and
-    // attribute are assigned at the same time using defaultChecked. This uses:
-    //
-    //   1. The checked React property when present
-    //   2. The defaultChecked React property when present
-    //   3. Otherwise, false
-    node.defaultChecked = !node.defaultChecked;
-    node.defaultChecked = !!initialChecked;
+  // Last, so that a radio group sees the finished input.
+  if (isAttributeValue(name, 'name')) {
+    element.name = name;
   }
-
-  // Name needs to be set at the end so that it applies atomically to connected radio buttons.
-  if (
-    name != null &&
-    typeof name !== 'function' &&
-    typeof name !== 'symbol' &&
-    typeof name !== 'boolean'
-  ) {
-    if (__DEV__) {
-      checkAttributeStringCoercion(name, 'name');
-    }
-    node.name = name;
-  }
-  track(element as any);
+  track(element);
 }
 
 export function hydrateInput(
-  element: Element,
-  value: ?string,
-  defaultValue: ?string,
-  checked: ?boolean,
-  defaultChecked: ?boolean,
-): void {
-  const node: HTMLInputElement = element as any;
+  element,
+  value,
+  defaultValue,
+  checked,
+  defaultChecked,
+) {
+  const initialText =
+    value != null
+      ? stringify(value)
+      : defaultValue != null
+        ? stringify(defaultValue)
+        : '';
+  const initialChecked = toChecked(checked != null ? checked : defaultChecked);
 
-  const defaultValueStr =
-    defaultValue != null ? toString(getToStringValue(defaultValue)) : '';
-  const initialValue =
-    value != null ? toString(getToStringValue(value)) : defaultValueStr;
+  // Detaches checked from defaultChecked without touching the user's input.
+  // eslint-disable-next-line no-self-assign
+  element.checked = element.checked;
 
-  const checkedOrDefault = checked != null ? checked : defaultChecked;
-  // TODO: This 'function' or 'symbol' check isn't replicated in other places
-  // so this semantic is inconsistent.
-  const initialChecked =
-    typeof checkedOrDefault !== 'function' &&
-    typeof checkedOrDefault !== 'symbol' &&
-    !!checkedOrDefault;
-
-  // Detach .checked from .defaultChecked but leave user input alone
-  node.checked = node.checked;
-
-  const changed = trackHydrated(node as any, initialValue, initialChecked);
-  if (changed) {
-    // If the current value is different, that suggests that the user
-    // changed it before hydration. Queue a replay of the change event.
-    // For radio buttons the change event only fires on the selected one.
-    if (node.type !== 'radio' || node.checked) {
-      queueChangeEvent(node);
-    }
+  if (
+    trackHydrated(element, initialText, initialChecked) &&
+    // Of a radio group only the selected input fires change.
+    (element.type !== 'radio' || element.checked)
+  ) {
+    queueChangeEvent(element);
   }
 }
 
-export function restoreControlledInputState(element: Element, props: Object) {
-  const rootNode: HTMLInputElement = element as any;
+function updateInputFromProps(element, props) {
   updateInput(
-    rootNode,
+    element,
     props.value,
     props.defaultValue,
     props.defaultValue,
@@ -408,77 +253,44 @@ export function restoreControlledInputState(element: Element, props: Object) {
     props.type,
     props.name,
   );
+}
+
+export function restoreControlledInputState(element, props) {
+  updateInputFromProps(element, props);
   const name = props.name;
-  if (props.type === 'radio' && name != null) {
-    let queryRoot: Element = rootNode;
-
-    while (queryRoot.parentNode) {
-      queryRoot = queryRoot.parentNode as any as Element;
-    }
-
-    // If `rootNode.form` was non-null, then we could try `form.elements`,
-    // but that sometimes behaves strangely in IE8. We could also try using
-    // `form.getElementsByName`, but that will only return direct children
-    // and won't include inputs that use the HTML5 `form=` attribute. Since
-    // the input might not even be in a form. It might not even be in the
-    // document. Let's just use the local `querySelectorAll` to ensure we don't
-    // miss anything.
-    if (__DEV__) {
-      checkAttributeStringCoercion(name, 'name');
-    }
-    const group = queryRoot.querySelectorAll(
+  if (props.type !== 'radio' || name == null) {
+    return;
+  }
+  let queryRoot = element;
+  while (queryRoot.parentNode) {
+    queryRoot = queryRoot.parentNode;
+  }
+  if (__DEV__) {
+    checkAttributeStringCoercion(name, 'name');
+  }
+  // Inputs join a form through the form attribute too, and the input may be
+  // outside any form or document, so the group is searched from the tree's root.
+  const group = Array.from(
+    queryRoot.querySelectorAll(
       'input[name="' +
         escapeSelectorAttributeValueInsideDoubleQuotes('' + name) +
         '"][type="radio"]',
-    );
+    ),
+  ).filter(other => other.form === element.form);
 
-    for (let i = 0; i < group.length; i++) {
-      const otherNode = group[i] as any as HTMLInputElement;
-      if (otherNode === rootNode || otherNode.form !== rootNode.form) {
-        continue;
-      }
-      // This will throw if radio buttons rendered by different copies of React
-      // and the same name are rendered into the same form (same as #1939).
-      // That's probably okay; we don't support it just as we don't support
-      // mixing React radio buttons with non-React ones.
-      const otherProps: any = getFiberCurrentPropsFromNode(otherNode);
-
-      if (!otherProps) {
-        throw new Error(
-          'ReactDOMInput: Mixing React and non-React radio inputs with the ' +
-            'same `name` is not supported.',
-        );
-      }
-
-      // If this is a controlled radio button group, forcing the input that
-      // was previously checked to update will cause it to be come re-checked
-      // as appropriate.
-      updateInput(
-        otherNode,
-        otherProps.value,
-        otherProps.defaultValue,
-        otherProps.defaultValue,
-        otherProps.checked,
-        otherProps.defaultChecked,
-        otherProps.type,
-        otherProps.name,
+  group.forEach(other => {
+    if (other === element) {
+      return;
+    }
+    const otherProps = getFiberCurrentPropsFromNode(other);
+    if (!otherProps) {
+      throw new Error(
+        'ReactDOMInput: Mixing React and non-React radio inputs with the ' +
+          'same `name` is not supported.',
       );
     }
-
-    // If any updateInput() call set .checked to true, an input in this group
-    // (often, `rootNode` itself) may have become unchecked
-    for (let i = 0; i < group.length; i++) {
-      const otherNode = group[i] as any as HTMLInputElement;
-      if (otherNode.form !== rootNode.form) {
-        continue;
-      }
-      updateValueIfChanged(otherNode);
-    }
-  }
-}
-
-function setDefaultValue(node: HTMLInputElement, value: ToStringValue) {
-  if (node.defaultValue !== toString(value)) {
-    node.defaultValue = toString(value);
-  }
+    // A controlled input that lost its check to the browser gets it back.
+    updateInputFromProps(other, otherProps);
+  });
+  group.forEach(updateValueIfChanged);
 }

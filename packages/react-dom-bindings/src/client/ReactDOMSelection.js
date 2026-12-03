@@ -1,35 +1,18 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- */
-
 import getNodeForCharacterOffset from './getNodeForCharacterOffset';
 import {TEXT_NODE} from './HTMLNodeType';
 
-/**
- * @param {DOMElement} outerNode
- * @return {?object}
- */
+// The selection inside outerNode as {start, end} character offsets into its text, start being
+// the anchor and end the focus; null without a selection.
 export function getOffsets(outerNode) {
-  const {ownerDocument} = outerNode;
-  const win = (ownerDocument && ownerDocument.defaultView) || window;
+  const doc = outerNode.ownerDocument;
+  const win = (doc && doc.defaultView) || window;
   const selection = win.getSelection && win.getSelection();
-
   if (!selection || selection.rangeCount === 0) {
     return null;
   }
-
   const {anchorNode, anchorOffset, focusNode, focusOffset} = selection;
-
-  // In Firefox, anchorNode and focusNode can be "anonymous divs", e.g. the
-  // up/down buttons on an <input type="number">. Anonymous divs do not seem to
-  // expose properties, triggering a "Permission denied error" if any of its
-  // properties are accessed. The only seemingly possible way to avoid erroring
-  // is to access a property that typically works for non-anonymous divs and
-  // catch any error that may otherwise arise. See
-  // https://bugzilla.mozilla.org/show_bug.cgi?id=208427
+  // Firefox can select anonymous nodes (the spin buttons of a number input) whose
+  // properties throw "Permission denied" on access.
   try {
     /* eslint-disable ft-flow/no-unused-expressions */
     anchorNode.nodeType;
@@ -38,25 +21,11 @@ export function getOffsets(outerNode) {
   } catch (e) {
     return null;
   }
-
-  return getModernOffsetsFromPoints(
-    outerNode,
-    anchorNode,
-    anchorOffset,
-    focusNode,
-    focusOffset,
-  );
+  return getModernOffsetsFromPoints(outerNode, anchorNode, anchorOffset, focusNode, focusOffset);
 }
 
-/**
- * Returns {start, end} where `start` is the character/codepoint index of
- * (anchorNode, anchorOffset) within the textContent of `outerNode`, and
- * `end` is the index of (focusNode, focusOffset).
- *
- * Returns null if you pass in garbage input but we should probably just crash.
- *
- * Exported only for testing.
- */
+// Converts two DOM boundary points (node, offset) into character offsets into outerNode's
+// text. null when a point isn't inside outerNode.
 export function getModernOffsetsFromPoints(
   outerNode,
   anchorNode,
@@ -64,139 +33,85 @@ export function getModernOffsetsFromPoints(
   focusNode,
   focusOffset,
 ) {
+  // Characters of the text nodes passed so far, in document order.
   let length = 0;
   let start = -1;
   let end = -1;
-  let indexWithinAnchor = 0;
-  let indexWithinFocus = 0;
+  let anchorChildren = 0;
+  let focusChildren = 0;
   let node = outerNode;
-  let parentNode = null;
-
-  outer: while (true) {
-    let next = null;
-
-    while (true) {
-      if (
-        node === anchorNode &&
-        (anchorOffset === 0 || node.nodeType === TEXT_NODE)
-      ) {
-        start = length + anchorOffset;
-      }
-      if (
-        node === focusNode &&
-        (focusOffset === 0 || node.nodeType === TEXT_NODE)
-      ) {
-        end = length + focusOffset;
-      }
-
-      if (node.nodeType === TEXT_NODE) {
-        length += node.nodeValue.length;
-      }
-
-      if ((next = node.firstChild) === null) {
-        break;
-      }
-      // Moving from `node` to its first child `next`.
-      parentNode = node;
-      node = next;
+  for (;;) {
+    const isText = node.nodeType === TEXT_NODE;
+    if (node === anchorNode && (anchorOffset === 0 || isText)) {
+      start = length + anchorOffset;
     }
-
-    while (true) {
-      if (node === outerNode) {
-        // If `outerNode` has children, this is always the second time visiting
-        // it. If it has no children, this is still the first loop, and the only
-        // valid selection is anchorNode and focusNode both equal to this node
-        // and both offsets 0, in which case we will have handled above.
-        break outer;
-      }
-      if (parentNode === anchorNode && ++indexWithinAnchor === anchorOffset) {
+    if (node === focusNode && (focusOffset === 0 || isText)) {
+      end = length + focusOffset;
+    }
+    if (isText) {
+      length += node.nodeValue.length;
+    }
+    let next = node.firstChild;
+    // Without a child, climb to the closest node that has a next sibling. An offset into an
+    // element counts its children, so a point is reached once that many of them were left.
+    while (next === null && node !== outerNode) {
+      const parent = node.parentNode;
+      if (parent === anchorNode && ++anchorChildren === anchorOffset) {
         start = length;
       }
-      if (parentNode === focusNode && ++indexWithinFocus === focusOffset) {
+      if (parent === focusNode && ++focusChildren === focusOffset) {
         end = length;
       }
-      if ((next = node.nextSibling) !== null) {
-        break;
-      }
-      node = parentNode;
-      parentNode = node.parentNode;
+      next = node.nextSibling;
+      node = parent;
     }
-
-    // Moving from `node` to its next sibling `next`.
+    if (next === null) {
+      break;
+    }
     node = next;
   }
-
-  if (start === -1 || end === -1) {
-    // This should never happen. (Would happen if the anchor/focus nodes aren't
-    // actually inside the passed-in node.)
-    return null;
-  }
-
-  return {
-    start: start,
-    end: end,
-  };
+  return start === -1 || end === -1 ? null : {start, end};
 }
 
-/**
- * In modern non-IE browsers, we can support both forward and backward
- * selections.
- *
- * Note: IE10+ supports the Selection object, but it does not support
- * the `extend` method, which means that even in modern IE, it's not possible
- * to programmatically create a backward selection. Thus, for all IE
- * versions, we use the old IE API to create our selections.
- *
- * @param {DOMElement|DOMTextNode} node
- * @param {object} offsets
- */
+// Selects the given character range of the node's text; end < start makes a backward selection
+// where the browser can extend one.
 export function setOffsets(node, offsets) {
   const doc = node.ownerDocument || document;
   const win = (doc && doc.defaultView) || window;
-
   // Edge fails with "Object expected" in some scenarios.
-  // (For instance: TinyMCE editor used in a list component that supports pasting to add more,
-  // fails when pasting 100+ items)
   if (!win.getSelection) {
     return;
   }
-
   const selection = win.getSelection();
   const length = node.textContent.length;
   let start = Math.min(offsets.start, length);
   let end = offsets.end === undefined ? start : Math.min(offsets.end, length);
-
-  // IE 11 uses modern selection, but doesn't support the extend method.
-  // Flip backward selections, so we can set with a single range.
+  // IE11 can't extend a selection, so a backward one is flipped to be set as a single range.
   if (!selection.extend && start > end) {
-    const temp = end;
-    end = start;
-    start = temp;
+    [start, end] = [end, start];
   }
-
-  const startMarker = getNodeForCharacterOffset(node, start);
-  const endMarker = getNodeForCharacterOffset(node, end);
-
-  if (startMarker && endMarker) {
-    if (
-      selection.rangeCount === 1 &&
-      selection.anchorNode === startMarker.node &&
-      selection.anchorOffset === startMarker.offset &&
-      selection.focusNode === endMarker.node &&
-      selection.focusOffset === endMarker.offset
-    ) {
-      return;
-    }
-    const range = doc.createRange();
-    range.setStart(startMarker.node, startMarker.offset);
-    selection.removeAllRanges();
-
-    if (start > end) {
-      selection.addRange(range);
-      selection.extend(endMarker.node, endMarker.offset);
-    } else {
-      range.setEnd(endMarker.node, endMarker.offset);
-      selection.addRange(range);
-    }
+  const from = getNodeForCharacterOffset(node, start);
+  const to = getNodeForCharacterOffset(node, end);
+  if (!from || !to) {
+    return;
+  }
+  if (
+    selection.rangeCount === 1 &&
+    selection.anchorNode === from.node &&
+    selection.anchorOffset === from.offset &&
+    selection.focusNode === to.node &&
+    selection.focusOffset === to.offset
+  ) {
+    return;
+  }
+  const range = doc.createRange();
+  range.setStart(from.node, from.offset);
+  selection.removeAllRanges();
+  if (start > end) {
+    selection.addRange(range);
+    selection.extend(to.node, to.offset);
+  } else {
+    range.setEnd(to.node, to.offset);
+    selection.addRange(range);
   }
 }

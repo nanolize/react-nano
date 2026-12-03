@@ -13,51 +13,44 @@ import type {TransitionTypes} from 'react/src/ReactTransitionType';
 import {enableViewTransition} from 'shared/ReactFeatureFlags';
 import {includesTransitionLane} from './ReactFiberLane';
 
+// The types collected while an async Transition is entangled.
+export let entangledTransitionTypes: null | TransitionTypes = null;
+
+function addUnique(
+  queued: null | TransitionTypes,
+  added: TransitionTypes,
+): TransitionTypes {
+  const result = queued === null ? [] : queued;
+  for (let i = 0; i < added.length; i++) {
+    if (!result.includes(added[i])) {
+      result.push(added[i]);
+    }
+  }
+  return result;
+}
+
+// Types are not kept per lane: all pending Transitions of a root share them.
 export function queueTransitionTypes(
   root: FiberRoot,
   transitionTypes: TransitionTypes,
 ): void {
-  if (enableViewTransition) {
-    // TODO: We should really store transitionTypes per lane in a LaneMap on
-    // the root. Then merge it when we commit. We currently assume that all
-    // Transitions are entangled.
-    if (includesTransitionLane(root.pendingLanes)) {
-      let queued = root.transitionTypes;
-      if (queued === null) {
-        queued = root.transitionTypes = [];
-      }
-      for (let i = 0; i < transitionTypes.length; i++) {
-        const transitionType = transitionTypes[i];
-        if (queued.indexOf(transitionType) === -1) {
-          queued.push(transitionType);
-        }
-      }
-    }
+  if (enableViewTransition && includesTransitionLane(root.pendingLanes)) {
+    root.transitionTypes = addUnique(root.transitionTypes, transitionTypes);
   }
 }
-
-// Store all types while we're entangled with an async Transition.
-export let entangledTransitionTypes: null | TransitionTypes = null;
 
 export function entangleAsyncTransitionTypes(
   transitionTypes: TransitionTypes,
 ): void {
   if (enableViewTransition) {
-    let queued = entangledTransitionTypes;
-    if (queued === null) {
-      queued = entangledTransitionTypes = [];
-    }
-    for (let i = 0; i < transitionTypes.length; i++) {
-      const transitionType = transitionTypes[i];
-      if (queued.indexOf(transitionType) === -1) {
-        queued.push(transitionType);
-      }
-    }
+    entangledTransitionTypes = addUnique(
+      entangledTransitionTypes,
+      transitionTypes,
+    );
   }
 }
 
 export function clearEntangledAsyncTransitionTypes() {
-  // Called when all Async Actions are done.
   entangledTransitionTypes = null;
 }
 

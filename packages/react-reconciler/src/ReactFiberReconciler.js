@@ -21,8 +21,6 @@ import type {
 } from './ReactFiberConfig';
 import type {ReactNodeList, ReactFormState} from 'shared/ReactTypes';
 import type {Lane} from './ReactFiberLane';
-import type {ActivityState} from './ReactFiberActivityComponent';
-import type {SuspenseState} from './ReactFiberSuspenseComponent';
 
 import {
   findCurrentHostFiber,
@@ -39,6 +37,7 @@ import {
 } from './ReactWorkTags';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import isArray from 'shared/isArray';
+import assign from 'shared/assign';
 import {enableSchedulingProfiler} from 'shared/ReactFeatureFlags';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import {
@@ -101,6 +100,9 @@ import {
   setRefreshHandler,
 } from './ReactFiberHotReloading';
 import ReactVersion from 'shared/ReactVersion';
+import {getLabelForLane, TotalLanes} from 'react-reconciler/src/ReactFiberLane';
+import {registerDefaultIndicator} from './ReactFiberAsyncAction';
+
 export {createPortal} from './ReactPortal';
 export {
   createComponentSelector,
@@ -120,18 +122,31 @@ export {
   defaultOnCaughtError,
   defaultOnRecoverableError,
 } from './ReactFiberErrorLogger';
-import {getLabelForLane, TotalLanes} from 'react-reconciler/src/ReactFiberLane';
-import {registerDefaultIndicator} from './ReactFiberAsyncAction';
+export {
+  batchedUpdates,
+  deferredUpdates,
+  discreteUpdates,
+  flushSyncFromReconciler,
+  flushSyncWork,
+  isAlreadyRendering,
+  flushPendingEffects as flushPassiveEffects,
+};
 
 type OpaqueRoot = FiberRoot;
 
-let didWarnAboutNestedUpdates;
-let didWarnAboutFindNodeInStrictMode;
+type OnError = (error: mixed, errorInfo: {+componentStack?: ?string}) => void;
+type OnCaughtError = (
+  error: mixed,
+  errorInfo: {
+    +componentStack?: ?string,
+    +errorBoundary?: ?component(...props: any),
+  },
+) => void;
 
-if (__DEV__) {
-  didWarnAboutNestedUpdates = false;
-  didWarnAboutFindNodeInStrictMode = {} as {[string]: boolean};
-}
+type Path = Array<string | number>;
+
+let didWarnAboutNestedUpdates = false;
+const didWarnAboutFindNodeInStrictMode: {[string]: boolean} = {};
 
 function getContextForSubtree(
   parentComponent: ?component(...props: any),
@@ -139,60 +154,47 @@ function getContextForSubtree(
   if (!parentComponent) {
     return emptyContextObject;
   }
-
   const fiber = getInstance(parentComponent);
   const parentContext = findCurrentUnmaskedContext(fiber);
-
-  if (fiber.tag === ClassComponent) {
-    const Component = fiber.type;
-    if (isLegacyContextProvider(Component)) {
-      return processChildContext(fiber, Component, parentContext);
-    }
-  }
-
-  return parentContext;
+  return fiber.tag === ClassComponent && isLegacyContextProvider(fiber.type)
+    ? processChildContext(fiber, fiber.type, parentContext)
+    : parentContext;
 }
 
-function findHostInstance(component: Object): PublicInstance | null {
+function getFiberOfComponent(component: Object): Fiber {
   const fiber = getInstance(component);
   if (fiber === undefined) {
     if (typeof component.render === 'function') {
       throw new Error('Unable to find node on an unmounted component.');
-    } else {
-      const keys = Object.keys(component).join(',');
-      throw new Error(
-        `Argument appears to not be a ReactComponent. Keys: ${keys}`,
-      );
     }
+    const keys = Object.keys(component).join(',');
+    throw new Error(
+      `Argument appears to not be a ReactComponent. Keys: ${keys}`,
+    );
   }
-  const hostFiber = findCurrentHostFiber(fiber);
-  if (hostFiber === null) {
-    return null;
-  }
-  return getPublicInstance(hostFiber.stateNode);
+  return fiber;
 }
 
-function findHostInstanceWithWarning(
+function getPublicInstanceOfHostFiber(
+  hostFiber: Fiber | null,
+): PublicInstance | null {
+  return hostFiber === null ? null : getPublicInstance(hostFiber.stateNode);
+}
+
+export function findHostInstance(component: Object): PublicInstance | null {
+  return getPublicInstanceOfHostFiber(
+    findCurrentHostFiber(getFiberOfComponent(component)),
+  );
+}
+
+export function findHostInstanceWithWarning(
   component: Object,
   methodName: string,
 ): PublicInstance | null {
   if (__DEV__) {
-    const fiber = getInstance(component);
-    if (fiber === undefined) {
-      if (typeof component.render === 'function') {
-        throw new Error('Unable to find node on an unmounted component.');
-      } else {
-        const keys = Object.keys(component).join(',');
-        throw new Error(
-          `Argument appears to not be a ReactComponent. Keys: ${keys}`,
-        );
-      }
-    }
+    const fiber = getFiberOfComponent(component);
     const hostFiber = findCurrentHostFiber(fiber);
-    if (hostFiber === null) {
-      return null;
-    }
-    if (hostFiber.mode & StrictLegacyMode) {
+    if (hostFiber !== null && hostFiber.mode & StrictLegacyMode) {
       const componentName = getComponentNameFromFiber(fiber) || 'Component';
       if (!didWarnAboutFindNodeInStrictMode[componentName]) {
         didWarnAboutFindNodeInStrictMode[componentName] = true;
@@ -223,43 +225,35 @@ function findHostInstanceWithWarning(
         });
       }
     }
-    return getPublicInstance(hostFiber.stateNode);
+    return getPublicInstanceOfHostFiber(hostFiber);
   }
   return findHostInstance(component);
 }
 
+export function findHostInstanceWithNoPortals(
+  fiber: Fiber,
+): PublicInstance | null {
+  return getPublicInstanceOfHostFiber(findCurrentHostFiberWithNoPortals(fiber));
+}
+
+// `tag` and `concurrentUpdatesByDefaultOverride` are ignored.
 export function createContainer(
   containerInfo: Container,
   tag: RootTag,
   hydrationCallbacks: null | SuspenseHydrationCallbacks,
   isStrictMode: boolean,
-  // TODO: Remove `concurrentUpdatesByDefaultOverride`. It is now ignored.
   concurrentUpdatesByDefaultOverride: null | boolean,
   identifierPrefix: string,
-  onUncaughtError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
-  onCaughtError: (
-    error: mixed,
-    errorInfo: {
-      +componentStack?: ?string,
-      +errorBoundary?: ?component(...props: any),
-    },
-  ) => void,
-  onRecoverableError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
+  onUncaughtError: OnError,
+  onCaughtError: OnCaughtError,
+  onRecoverableError: OnError,
   onDefaultTransitionIndicator: () => void | (() => void),
   transitionCallbacks: null | TransitionTracingCallbacks,
 ): OpaqueRoot {
-  const hydrate = false;
-  const initialChildren = null;
   const root = createFiberRoot(
     containerInfo,
-    hydrate,
-    initialChildren,
+    false,
+    null,
     hydrationCallbacks,
     isStrictMode,
     identifierPrefix,
@@ -274,40 +268,26 @@ export function createContainer(
   return root;
 }
 
+// `tag` and `concurrentUpdatesByDefaultOverride` are ignored.
 export function createHydrationContainer(
   initialChildren: ReactNodeList,
-  // TODO: Remove `callback` when we delete legacy mode.
   callback: ?Function,
   containerInfo: Container,
   tag: RootTag,
   hydrationCallbacks: null | SuspenseHydrationCallbacks,
   isStrictMode: boolean,
-  // TODO: Remove `concurrentUpdatesByDefaultOverride`. It is now ignored.
   concurrentUpdatesByDefaultOverride: null | boolean,
   identifierPrefix: string,
-  onUncaughtError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
-  onCaughtError: (
-    error: mixed,
-    errorInfo: {
-      +componentStack?: ?string,
-      +errorBoundary?: ?component(...props: any),
-    },
-  ) => void,
-  onRecoverableError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
+  onUncaughtError: OnError,
+  onCaughtError: OnCaughtError,
+  onRecoverableError: OnError,
   onDefaultTransitionIndicator: () => void | (() => void),
   transitionCallbacks: null | TransitionTracingCallbacks,
   formState: ReactFormState<any, any> | null,
 ): OpaqueRoot {
-  const hydrate = true;
   const root = createFiberRoot(
     containerInfo,
-    hydrate,
+    true,
     initialChildren,
     hydrationCallbacks,
     isStrictMode,
@@ -319,28 +299,18 @@ export function createHydrationContainer(
     onDefaultTransitionIndicator,
     transitionCallbacks,
   );
-
   registerDefaultIndicator(onDefaultTransitionIndicator);
-
-  // TODO: Move this to FiberRoot constructor
   root.context = getContextForSubtree(null);
 
-  // Schedule the initial render. In a hydration root, this is different from
-  // a regular update because the initial render must match was was rendered
-  // on the server.
-  // NOTE: This update intentionally doesn't have a payload. We're only using
-  // the update to schedule work on the root fiber (and, for legacy roots, to
-  // enqueue the callback if one is provided).
+  // The initial render of a hydration root has to match the server's output, so
+  // the update that schedules it carries no payload: only the callback, if any.
   const current = root.current;
-  let lane = requestUpdateLane(current);
-  lane = getBumpedLaneForHydrationByLane(lane);
+  const lane = getBumpedLaneForHydrationByLane(requestUpdateLane(current));
   const update = createUpdate(lane);
-  update.callback =
-    callback !== undefined && callback !== null ? callback : null;
+  update.callback = callback != null ? callback : null;
   enqueueUpdate(current, update, lane);
   startUpdateTimerByLane(lane, 'hydrateRoot()', null);
   scheduleInitialHydrationOnRoot(root, lane);
-
   return root;
 }
 
@@ -350,16 +320,8 @@ export function updateContainer(
   parentComponent: ?component(...props: any),
   callback: ?Function,
 ): Lane {
-  const current = container.current;
-  const lane = requestUpdateLane(current);
-  updateContainerImpl(
-    current,
-    lane,
-    element,
-    container,
-    parentComponent,
-    callback,
-  );
+  const lane = requestUpdateLane(container.current);
+  updateContainerAtLane(lane, element, container, parentComponent, callback);
   return lane;
 }
 
@@ -369,9 +331,7 @@ export function updateContainerSync(
   parentComponent: ?component(...props: any),
   callback: ?Function,
 ): Lane {
-  const current = container.current;
-  updateContainerImpl(
-    current,
+  updateContainerAtLane(
     SyncLane,
     element,
     container,
@@ -381,18 +341,17 @@ export function updateContainerSync(
   return SyncLane;
 }
 
-function updateContainerImpl(
-  rootFiber: Fiber,
+function updateContainerAtLane(
   lane: Lane,
   element: ReactNodeList,
   container: OpaqueRoot,
   parentComponent: ?component(...props: any),
   callback: ?Function,
 ): void {
+  const rootFiber = container.current;
   if (__DEV__) {
     onScheduleRoot(container, element);
   }
-
   if (enableSchedulingProfiler) {
     markRenderScheduled(lane);
   }
@@ -422,12 +381,9 @@ function updateContainerImpl(
   }
 
   const update = createUpdate(lane);
-  // Caution: React DevTools currently depends on this property
-  // being called "element".
+  // React DevTools reads the property `element`.
   update.payload = {element};
-
-  callback = callback === undefined ? null : callback;
-  if (callback !== null) {
+  if (callback !== undefined && callback !== null) {
     if (__DEV__) {
       if (typeof callback !== 'function') {
         console.error(
@@ -448,396 +404,217 @@ function updateContainerImpl(
   }
 }
 
-export {
-  batchedUpdates,
-  deferredUpdates,
-  discreteUpdates,
-  flushSyncFromReconciler,
-  flushSyncWork,
-  isAlreadyRendering,
-  flushPendingEffects as flushPassiveEffects,
-};
-
 export function getPublicRootInstance(
   container: OpaqueRoot,
 ): component(...props: any) | PublicInstance | null {
-  const containerFiber = container.current;
-  if (!containerFiber.child) {
+  const child = container.current.child;
+  if (!child) {
     return null;
   }
-  switch (containerFiber.child.tag) {
-    case HostSingleton:
-    case HostComponent:
-      return getPublicInstance(containerFiber.child.stateNode);
-    default:
-      return containerFiber.child.stateNode;
+  return child.tag === HostSingleton || child.tag === HostComponent
+    ? getPublicInstance(child.stateNode)
+    : child.stateNode;
+}
+
+function scheduleRenderOnFiber(fiber: Fiber, lane: Lane): void {
+  const root = enqueueConcurrentRenderForLane(fiber, lane);
+  if (root !== null) {
+    scheduleUpdateOnFiber(root, fiber, lane);
+  }
+}
+
+function isDehydratedBoundaryTag(fiber: Fiber): boolean {
+  return fiber.tag === SuspenseComponent || fiber.tag === ActivityComponent;
+}
+
+function raiseRetryLane(fiber: Fiber, retryLane: Lane) {
+  const state = fiber.memoizedState;
+  if (state !== null && state.dehydrated !== null) {
+    state.retryLane = higherPriorityLane(state.retryLane, retryLane);
+  }
+}
+
+// While the boundary stays dehydrated, the thenables that resolve inside it retry
+// it at this lane or a higher one.
+function markRetryLaneIfNotHydrated(fiber: Fiber, retryLane: Lane) {
+  raiseRetryLane(fiber, retryLane);
+  if (fiber.alternate) {
+    raiseRetryLane(fiber.alternate, retryLane);
   }
 }
 
 export function attemptSynchronousHydration(fiber: Fiber): void {
-  switch (fiber.tag) {
-    case HostRoot: {
-      const root: FiberRoot = fiber.stateNode;
-      if (isRootDehydrated(root)) {
-        // Flush the first scheduled "update".
-        const lanes = getHighestPriorityPendingLanes(root);
-        flushRoot(root, lanes);
-      }
-      break;
+  if (fiber.tag === HostRoot) {
+    const root: FiberRoot = fiber.stateNode;
+    if (isRootDehydrated(root)) {
+      flushRoot(root, getHighestPriorityPendingLanes(root));
     }
-    case ActivityComponent:
-    case SuspenseComponent: {
-      const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-      if (root !== null) {
-        scheduleUpdateOnFiber(root, fiber, SyncLane);
-      }
-      flushSyncWork();
-      // If we're still blocked after this, we need to increase
-      // the priority of any promises resolving within this
-      // boundary so that they next attempt also has higher pri.
-      const retryLane = SyncLane;
-      markRetryLaneIfNotHydrated(fiber, retryLane);
-      break;
-    }
+  } else if (isDehydratedBoundaryTag(fiber)) {
+    scheduleRenderOnFiber(fiber, SyncLane);
+    flushSyncWork();
+    markRetryLaneIfNotHydrated(fiber, SyncLane);
   }
 }
 
-function markRetryLaneImpl(fiber: Fiber, retryLane: Lane) {
-  const suspenseState: null | SuspenseState | ActivityState =
-    fiber.memoizedState;
-  if (suspenseState !== null && suspenseState.dehydrated !== null) {
-    suspenseState.retryLane = higherPriorityLane(
-      suspenseState.retryLane,
-      retryLane,
-    );
-  }
-}
-
-// Increases the priority of thenables when they resolve within this boundary.
-function markRetryLaneIfNotHydrated(fiber: Fiber, retryLane: Lane) {
-  markRetryLaneImpl(fiber, retryLane);
-  const alternate = fiber.alternate;
-  if (alternate) {
-    markRetryLaneImpl(alternate, retryLane);
-  }
-}
-
+// The two below ignore a HostRoot: its priority can only be raised by flushing it
+// synchronously, and a root is not supposed to suspend on I/O.
 export function attemptContinuousHydration(fiber: Fiber): void {
-  if (fiber.tag !== SuspenseComponent && fiber.tag !== ActivityComponent) {
-    // We ignore HostRoots here because we can't increase
-    // their priority and they should not suspend on I/O,
-    // since you have to wrap anything that might suspend in
-    // Suspense.
-    return;
+  if (isDehydratedBoundaryTag(fiber)) {
+    scheduleRenderOnFiber(fiber, SelectiveHydrationLane);
+    markRetryLaneIfNotHydrated(fiber, SelectiveHydrationLane);
   }
-  const lane = SelectiveHydrationLane;
-  const root = enqueueConcurrentRenderForLane(fiber, lane);
-  if (root !== null) {
-    scheduleUpdateOnFiber(root, fiber, lane);
-  }
-  markRetryLaneIfNotHydrated(fiber, lane);
 }
 
 export function attemptHydrationAtCurrentPriority(fiber: Fiber): void {
-  if (fiber.tag !== SuspenseComponent && fiber.tag !== ActivityComponent) {
-    // We ignore HostRoots here because we can't increase
-    // their priority other than synchronously flush it.
-    return;
+  if (isDehydratedBoundaryTag(fiber)) {
+    const lane = getBumpedLaneForHydrationByLane(requestUpdateLane(fiber));
+    scheduleRenderOnFiber(fiber, lane);
+    markRetryLaneIfNotHydrated(fiber, lane);
   }
-  let lane = requestUpdateLane(fiber);
-  lane = getBumpedLaneForHydrationByLane(lane);
-  const root = enqueueConcurrentRenderForLane(fiber, lane);
-  if (root !== null) {
-    scheduleUpdateOnFiber(root, fiber, lane);
-  }
-  markRetryLaneIfNotHydrated(fiber, lane);
-}
-
-export {findHostInstance};
-
-export {findHostInstanceWithWarning};
-
-export function findHostInstanceWithNoPortals(
-  fiber: Fiber,
-): PublicInstance | null {
-  const hostFiber = findCurrentHostFiberWithNoPortals(fiber);
-  if (hostFiber === null) {
-    return null;
-  }
-  return getPublicInstance(hostFiber.stateNode);
 }
 
 let shouldErrorImpl: Fiber => ?boolean = fiber => null;
+let shouldSuspendImpl = (fiber: Fiber) => false;
 
 export function shouldError(fiber: Fiber): ?boolean {
   return shouldErrorImpl(fiber);
 }
 
-let shouldSuspendImpl = (fiber: Fiber) => false;
-
 export function shouldSuspend(fiber: Fiber): boolean {
   return shouldSuspendImpl(fiber);
 }
 
-let overrideHookState = null;
-let overrideHookStateDeletePath = null;
-let overrideHookStateRenamePath = null;
-let overrideProps = null;
-let overridePropsDeletePath = null;
-let overridePropsRenamePath = null;
-let scheduleUpdate = null;
-let scheduleRetry = null;
-let setErrorHandler = null;
-let setSuspenseHandler = null;
+// The functions below, up to injectIntoDevTools, are handed to DevTools in DEV.
 
-if (__DEV__) {
-  const copyWithDeleteImpl = (
-    obj: Object | Array<any>,
-    path: Array<string | number>,
-    index: number,
-  ): $FlowFixMe => {
-    const key = path[index];
-    const updated = isArray(obj) ? obj.slice() : {...obj};
-    if (index + 1 === path.length) {
-      if (isArray(updated)) {
-        updated.splice(key as any as number, 1);
-      } else {
-        delete updated[key];
-      }
-      return updated;
-    }
-    // $FlowFixMe[incompatible-use] number or string is fine here
-    updated[key] = copyWithDeleteImpl(obj[key], path, index + 1);
-    return updated;
-  };
+// Copies the containers along `path` and lets `edit` change the copy of the
+// innermost one, to which the last key of the path refers.
+function copyWithEdit(
+  obj: Object | Array<any>,
+  path: Path,
+  index: number,
+  edit: (container: any, key: string | number) => void,
+): $FlowFixMe {
+  const key = path[index];
+  const updated: any = isArray(obj) ? obj.slice() : {...obj};
+  if (index + 1 === path.length) {
+    edit(updated, key);
+  } else {
+    // $FlowFixMe[incompatible-use]
+    updated[key] = copyWithEdit(obj[key], path, index + 1, edit);
+  }
+  return updated;
+}
 
-  const copyWithDelete = (
-    obj: Object | Array<any>,
-    path: Array<string | number>,
-  ): Object | Array<any> => {
-    return copyWithDeleteImpl(obj, path, 0);
-  };
+function removeKey(container: any, key: string | number): void {
+  if (isArray(container)) {
+    container.splice(key as any as number, 1);
+  } else {
+    delete container[key];
+  }
+}
 
-  const copyWithRenameImpl = (
-    obj: Object | Array<any>,
-    oldPath: Array<string | number>,
-    newPath: Array<string | number>,
-    index: number,
-  ): $FlowFixMe => {
-    const oldKey = oldPath[index];
-    const updated = isArray(obj) ? obj.slice() : {...obj};
-    if (index + 1 === oldPath.length) {
-      const newKey = newPath[index];
-      // $FlowFixMe[incompatible-use] number or string is fine here
-      updated[newKey] = updated[oldKey];
-      if (isArray(updated)) {
-        updated.splice(oldKey as any as number, 1);
-      } else {
-        delete updated[oldKey];
-      }
-    } else {
-      // $FlowFixMe[incompatible-use] number or string is fine here
-      updated[oldKey] = copyWithRenameImpl(
-        // $FlowFixMe[incompatible-use] number or string is fine here
-        obj[oldKey],
-        oldPath,
-        newPath,
-        index + 1,
+function copyWithSet(obj: Object | Array<any>, path: Path, value: any): any {
+  return path.length === 0
+    ? value
+    : copyWithEdit(obj, path, 0, (container, key) => {
+        container[key] = value;
+      });
+}
+
+function copyWithDelete(obj: Object | Array<any>, path: Path): any {
+  return copyWithEdit(obj, path, 0, removeKey);
+}
+
+// The paths may differ in their last key only.
+function copyWithRename(
+  obj: Object | Array<any>,
+  oldPath: Path,
+  newPath: Path,
+): any {
+  if (oldPath.length !== newPath.length) {
+    console.warn('copyWithRename() expects paths of the same length');
+    return;
+  }
+  for (let i = 0; i < newPath.length - 1; i++) {
+    if (oldPath[i] !== newPath[i]) {
+      console.warn(
+        'copyWithRename() expects paths to be the same except for the deepest key',
       );
-    }
-    return updated;
-  };
-
-  const copyWithRename = (
-    obj: Object | Array<any>,
-    oldPath: Array<string | number>,
-    newPath: Array<string | number>,
-  ): Object | Array<any> => {
-    if (oldPath.length !== newPath.length) {
-      console.warn('copyWithRename() expects paths of the same length');
       return;
-    } else {
-      for (let i = 0; i < newPath.length - 1; i++) {
-        if (oldPath[i] !== newPath[i]) {
-          console.warn(
-            'copyWithRename() expects paths to be the same except for the deepest key',
-          );
-          return;
-        }
-      }
     }
-    return copyWithRenameImpl(obj, oldPath, newPath, 0);
-  };
+  }
+  return copyWithEdit(obj, oldPath, 0, (container, oldKey) => {
+    container[newPath[oldPath.length - 1]] = container[oldKey];
+    removeKey(container, oldKey);
+  });
+}
 
-  const copyWithSetImpl = (
-    obj: Object | Array<any>,
-    path: Array<string | number>,
-    index: number,
-    value: any,
-  ): $FlowFixMe => {
-    if (index >= path.length) {
-      return value;
-    }
-    const key = path[index];
-    const updated = isArray(obj) ? obj.slice() : {...obj};
-    // $FlowFixMe[incompatible-use] number or string is fine here
-    updated[key] = copyWithSetImpl(obj[key], path, index + 1, value);
-    return updated;
-  };
+// `id` is the index of the hook among the fiber's stateful hooks.
+function editHookState(fiber: Fiber, id: number, edit: (state: any) => any) {
+  let hook = fiber.memoizedState;
+  for (; hook !== null && id > 0; id--) {
+    hook = hook.next;
+  }
+  if (hook !== null) {
+    hook.memoizedState = hook.baseState = edit(hook.memoizedState);
+    // No update is queued (useReducer has no action that would fit), so React
+    // would bail out of the render: new props keep it from doing that.
+    fiber.memoizedProps = {...fiber.memoizedProps};
+    scheduleRenderOnFiber(fiber, SyncLane);
+  }
+}
 
-  const copyWithSet = (
-    obj: Object | Array<any>,
-    path: Array<string | number>,
-    value: any,
-  ): Object | Array<any> => {
-    return copyWithSetImpl(obj, path, 0, value);
-  };
+function overrideHookState(fiber: Fiber, id: number, path: Path, value: any) {
+  editHookState(fiber, id, state => copyWithSet(state, path, value));
+}
 
-  const findHook = (fiber: Fiber, id: number) => {
-    // For now, the "id" of stateful hooks is just the stateful hook index.
-    // This may change in the future with e.g. nested hooks.
-    let currentHook = fiber.memoizedState;
-    while (currentHook !== null && id > 0) {
-      currentHook = currentHook.next;
-      id--;
-    }
-    return currentHook;
-  };
+function overrideHookStateDeletePath(fiber: Fiber, id: number, path: Path) {
+  editHookState(fiber, id, state => copyWithDelete(state, path));
+}
 
-  // Support DevTools editable values for useState and useReducer.
-  overrideHookState = (
-    fiber: Fiber,
-    id: number,
-    path: Array<string | number>,
-    value: any,
-  ) => {
-    const hook = findHook(fiber, id);
-    if (hook !== null) {
-      const newState = copyWithSet(hook.memoizedState, path, value);
-      hook.memoizedState = newState;
-      hook.baseState = newState;
+function overrideHookStateRenamePath(
+  fiber: Fiber,
+  id: number,
+  oldPath: Path,
+  newPath: Path,
+) {
+  editHookState(fiber, id, state => copyWithRename(state, oldPath, newPath));
+}
 
-      // We aren't actually adding an update to the queue,
-      // because there is no update we can add for useReducer hooks that won't trigger an error.
-      // (There's no appropriate action type for DevTools overrides.)
-      // As a result though, React will see the scheduled update as a noop and bailout.
-      // Shallow cloning props works as a workaround for now to bypass the bailout check.
-      fiber.memoizedProps = {...fiber.memoizedProps};
+function setPendingProps(fiber: Fiber, props: any) {
+  fiber.pendingProps = props;
+  if (fiber.alternate) {
+    fiber.alternate.pendingProps = props;
+  }
+  scheduleRenderOnFiber(fiber, SyncLane);
+}
 
-      const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-      if (root !== null) {
-        scheduleUpdateOnFiber(root, fiber, SyncLane);
-      }
-    }
-  };
-  overrideHookStateDeletePath = (
-    fiber: Fiber,
-    id: number,
-    path: Array<string | number>,
-  ) => {
-    const hook = findHook(fiber, id);
-    if (hook !== null) {
-      const newState = copyWithDelete(hook.memoizedState, path);
-      hook.memoizedState = newState;
-      hook.baseState = newState;
+function overrideProps(fiber: Fiber, path: Path, value: any) {
+  setPendingProps(fiber, copyWithSet(fiber.memoizedProps, path, value));
+}
 
-      // We aren't actually adding an update to the queue,
-      // because there is no update we can add for useReducer hooks that won't trigger an error.
-      // (There's no appropriate action type for DevTools overrides.)
-      // As a result though, React will see the scheduled update as a noop and bailout.
-      // Shallow cloning props works as a workaround for now to bypass the bailout check.
-      fiber.memoizedProps = {...fiber.memoizedProps};
+function overridePropsDeletePath(fiber: Fiber, path: Path) {
+  setPendingProps(fiber, copyWithDelete(fiber.memoizedProps, path));
+}
 
-      const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-      if (root !== null) {
-        scheduleUpdateOnFiber(root, fiber, SyncLane);
-      }
-    }
-  };
-  overrideHookStateRenamePath = (
-    fiber: Fiber,
-    id: number,
-    oldPath: Array<string | number>,
-    newPath: Array<string | number>,
-  ) => {
-    const hook = findHook(fiber, id);
-    if (hook !== null) {
-      const newState = copyWithRename(hook.memoizedState, oldPath, newPath);
-      hook.memoizedState = newState;
-      hook.baseState = newState;
+function overridePropsRenamePath(fiber: Fiber, oldPath: Path, newPath: Path) {
+  setPendingProps(fiber, copyWithRename(fiber.memoizedProps, oldPath, newPath));
+}
 
-      // We aren't actually adding an update to the queue,
-      // because there is no update we can add for useReducer hooks that won't trigger an error.
-      // (There's no appropriate action type for DevTools overrides.)
-      // As a result though, React will see the scheduled update as a noop and bailout.
-      // Shallow cloning props works as a workaround for now to bypass the bailout check.
-      fiber.memoizedProps = {...fiber.memoizedProps};
+function scheduleUpdate(fiber: Fiber) {
+  scheduleRenderOnFiber(fiber, SyncLane);
+}
 
-      const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-      if (root !== null) {
-        scheduleUpdateOnFiber(root, fiber, SyncLane);
-      }
-    }
-  };
+function scheduleRetry(fiber: Fiber) {
+  scheduleRenderOnFiber(fiber, claimNextRetryLane());
+}
 
-  // Support DevTools props for function components, forwardRef, memo, host components, etc.
-  overrideProps = (fiber: Fiber, path: Array<string | number>, value: any) => {
-    fiber.pendingProps = copyWithSet(fiber.memoizedProps, path, value);
-    if (fiber.alternate) {
-      fiber.alternate.pendingProps = fiber.pendingProps;
-    }
-    const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-    if (root !== null) {
-      scheduleUpdateOnFiber(root, fiber, SyncLane);
-    }
-  };
-  overridePropsDeletePath = (fiber: Fiber, path: Array<string | number>) => {
-    fiber.pendingProps = copyWithDelete(fiber.memoizedProps, path);
-    if (fiber.alternate) {
-      fiber.alternate.pendingProps = fiber.pendingProps;
-    }
-    const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-    if (root !== null) {
-      scheduleUpdateOnFiber(root, fiber, SyncLane);
-    }
-  };
-  overridePropsRenamePath = (
-    fiber: Fiber,
-    oldPath: Array<string | number>,
-    newPath: Array<string | number>,
-  ) => {
-    fiber.pendingProps = copyWithRename(fiber.memoizedProps, oldPath, newPath);
-    if (fiber.alternate) {
-      fiber.alternate.pendingProps = fiber.pendingProps;
-    }
-    const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-    if (root !== null) {
-      scheduleUpdateOnFiber(root, fiber, SyncLane);
-    }
-  };
+function setErrorHandler(newShouldErrorImpl: Fiber => ?boolean) {
+  shouldErrorImpl = newShouldErrorImpl;
+}
 
-  scheduleUpdate = (fiber: Fiber) => {
-    const root = enqueueConcurrentRenderForLane(fiber, SyncLane);
-    if (root !== null) {
-      scheduleUpdateOnFiber(root, fiber, SyncLane);
-    }
-  };
-
-  scheduleRetry = (fiber: Fiber) => {
-    const lane = claimNextRetryLane();
-    const root = enqueueConcurrentRenderForLane(fiber, lane);
-    if (root !== null) {
-      scheduleUpdateOnFiber(root, fiber, lane);
-    }
-  };
-
-  setErrorHandler = (newShouldErrorImpl: Fiber => ?boolean) => {
-    shouldErrorImpl = newShouldErrorImpl;
-  };
-
-  setSuspenseHandler = (newShouldSuspendImpl: Fiber => boolean) => {
-    shouldSuspendImpl = newShouldSuspendImpl;
-  };
+function setSuspenseHandler(newShouldSuspendImpl: Fiber => boolean) {
+  shouldSuspendImpl = newShouldSuspendImpl;
 }
 
 function getCurrentFiberForDevTools() {
@@ -845,58 +622,50 @@ function getCurrentFiberForDevTools() {
 }
 
 function getLaneLabelMap(): Map<Lane, string> | null {
-  if (enableSchedulingProfiler) {
-    const map: Map<Lane, string> = new Map();
-
-    let lane = 1;
-    for (let index = 0; index < TotalLanes; index++) {
-      const label = getLabelForLane(lane) as any as string;
-      map.set(lane, label);
-      lane *= 2;
-    }
-
-    return map;
-  } else {
+  if (!enableSchedulingProfiler) {
     return null;
   }
+  const map: Map<Lane, string> = new Map();
+  // Doubled, not shifted: the last lane's key is a positive number.
+  let lane = 1;
+  for (let index = 0; index < TotalLanes; index++) {
+    map.set(lane, getLabelForLane(lane) as any);
+    lane *= 2;
+  }
+  return map;
 }
 
 export function injectIntoDevTools(): boolean {
   const internals: Object = {
-    bundleType: __DEV__ ? 1 : 0, // Might add PROFILE later.
+    bundleType: __DEV__ ? 1 : 0,
     version: rendererVersion,
-    rendererPackageName: rendererPackageName,
+    rendererPackageName,
     currentDispatcherRef: ReactSharedInternals,
-    // Enables DevTools to detect reconciler version rather than renderer version
-    // which may not match for third party renderers.
     reconcilerVersion: ReactVersion,
   };
-  // $FlowFixMe[invalid-compare]
   if (extraDevToolsConfig !== null) {
     internals.rendererConfig = extraDevToolsConfig as RendererInspectionConfig;
   }
   if (__DEV__) {
-    internals.overrideHookState = overrideHookState;
-    internals.overrideHookStateDeletePath = overrideHookStateDeletePath;
-    internals.overrideHookStateRenamePath = overrideHookStateRenamePath;
-    internals.overrideProps = overrideProps;
-    internals.overridePropsDeletePath = overridePropsDeletePath;
-    internals.overridePropsRenamePath = overridePropsRenamePath;
-    internals.scheduleUpdate = scheduleUpdate;
-    internals.scheduleRetry = scheduleRetry;
-    internals.setErrorHandler = setErrorHandler;
-    internals.setSuspenseHandler = setSuspenseHandler;
-    // React Refresh
-    internals.scheduleRefresh = scheduleRefresh;
-    internals.scheduleRoot = scheduleRoot;
-    internals.setRefreshHandler = setRefreshHandler;
-    // Enables DevTools to append owner stacks to error messages in DEV mode.
-    internals.getCurrentFiber = getCurrentFiberForDevTools;
+    assign(internals, {
+      overrideHookState,
+      overrideHookStateDeletePath,
+      overrideHookStateRenamePath,
+      overrideProps,
+      overridePropsDeletePath,
+      overridePropsRenamePath,
+      scheduleUpdate,
+      scheduleRetry,
+      setErrorHandler,
+      setSuspenseHandler,
+      scheduleRefresh,
+      scheduleRoot,
+      setRefreshHandler,
+      getCurrentFiber: getCurrentFiberForDevTools,
+    });
   }
   if (enableSchedulingProfiler) {
-    // Conditionally inject these hooks only if Timeline profiler is supported by this build.
-    // This gives DevTools a way to feature detect that isn't tied to version number
-    // (since profiling and timeline are controlled by different feature flags).
+    // DevTools detects the Timeline profiler by the presence of these two.
     internals.getLaneLabelMap = getLaneLabelMap;
     internals.injectProfilingHooks = injectProfilingHooks;
   }

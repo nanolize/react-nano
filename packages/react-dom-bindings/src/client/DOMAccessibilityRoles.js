@@ -1,140 +1,89 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
+// @flow
+const rolesByTag: {[string]: Array<string>} = {
+  article: ['ARTICLE'],
+  complementary: ['ASIDE'],
+  document: ['BODY'],
+  button: ['BUTTON', 'SUMMARY'],
+  listbox: ['DATALIST'],
+  definition: ['DD'],
+  group: ['DETAILS', 'FIELDSET', 'OPTGROUP'],
+  dialog: ['DIALOG'],
+  term: ['DT'],
+  figure: ['FIGURE'],
+  form: ['FORM'],
+  contentinfo: ['FOOTER'],
+  heading: ['H1', 'H2', 'H3', 'H4', 'H5', 'H6'],
+  banner: ['HEADER'],
+  separator: ['HR'],
+  legend: ['LEGEND'],
+  listitem: ['LI'],
+  math: ['MATH'],
+  main: ['MAIN'],
+  list: ['MENU', 'OL', 'UL'],
+  navigation: ['NAV'],
+  option: ['OPTION'],
+  status: ['OUTPUT'],
+  progressbar: ['PROGRESS'],
+  region: ['SECTION'],
+  table: ['TABLE'],
+  rowgroup: ['TBODY', 'TFOOT', 'THEAD'],
+  textbox: ['TEXTAREA'],
+  cell: ['TD'],
+  columnheader: ['TH'],
+  row: ['TR'],
+};
+const tagRole = new Map<string, string>();
+for (const role in rolesByTag) {
+  const tags = rolesByTag[role];
+  for (let i = 0; i < tags.length; i++) {
+    tagRole.set(tags[i], role);
+  }
+}
 
-// Below code forked from dom-accessibility-api
-
-const tagToRoleMappings = {
-  ARTICLE: 'article',
-  ASIDE: 'complementary',
-  BODY: 'document',
-  BUTTON: 'button',
-  DATALIST: 'listbox',
-  DD: 'definition',
-  DETAILS: 'group',
-  DIALOG: 'dialog',
-  DT: 'term',
-  FIELDSET: 'group',
-  FIGURE: 'figure',
-  // WARNING: Only with an accessible name
-  FORM: 'form',
-  FOOTER: 'contentinfo',
-  H1: 'heading',
-  H2: 'heading',
-  H3: 'heading',
-  H4: 'heading',
-  H5: 'heading',
-  H6: 'heading',
-  HEADER: 'banner',
-  HR: 'separator',
-  LEGEND: 'legend',
-  LI: 'listitem',
-  MATH: 'math',
-  MAIN: 'main',
-  MENU: 'list',
-  NAV: 'navigation',
-  OL: 'list',
-  OPTGROUP: 'group',
-  // WARNING: Only in certain context
-  OPTION: 'option',
-  OUTPUT: 'status',
-  PROGRESS: 'progressbar',
-  // WARNING: Only with an accessible name
-  SECTION: 'region',
-  SUMMARY: 'button',
-  TABLE: 'table',
-  TBODY: 'rowgroup',
-  TEXTAREA: 'textbox',
-  TFOOT: 'rowgroup',
-  // WARNING: Only in certain context
-  TD: 'cell',
-  TH: 'columnheader',
-  THEAD: 'rowgroup',
-  TR: 'row',
-  UL: 'list',
+const inputRole: {[string]: string} = {
+  button: 'button',
+  image: 'button',
+  reset: 'button',
+  submit: 'button',
+  checkbox: 'checkbox',
+  radio: 'radio',
+  range: 'slider',
+  email: 'textbox',
+  tel: 'textbox',
+  text: 'textbox',
+  url: 'textbox',
+  search: 'searchbox',
 };
 
-function getImplicitRole(element: Element): string | null {
-  // $FlowFixMe[invalid-computed-prop]
-  const mappedByTag = tagToRoleMappings[element.tagName];
-  if (mappedByTag !== undefined) {
-    return mappedByTag;
+function getImplicitRole(element: any): string | null {
+  const tag = element.tagName;
+  const role = tagRole.get(tag);
+  if (role !== undefined) {
+    return role;
   }
-
-  switch (element.tagName) {
+  switch (tag) {
     case 'A':
     case 'AREA':
     case 'LINK':
-      if (element.hasAttribute('href')) {
-        return 'link';
-      }
-      break;
+      return element.hasAttribute('href') ? 'link' : null;
     case 'IMG':
-      if ((element.getAttribute('alt') || '').length > 0) {
-        return 'img';
-      }
-      break;
+      return element.getAttribute('alt') ? 'img' : null;
     case 'INPUT': {
-      const type = (element as any).type;
-      switch (type) {
-        case 'button':
-        case 'image':
-        case 'reset':
-        case 'submit':
-          return 'button';
-        case 'checkbox':
-        case 'radio':
-          return type;
-        case 'range':
-          return 'slider';
-        case 'email':
-        case 'tel':
-        case 'text':
-        case 'url':
-          if (element.hasAttribute('list')) {
-            return 'combobox';
-          }
-          return 'textbox';
-        case 'search':
-          if (element.hasAttribute('list')) {
-            return 'combobox';
-          }
-          return 'searchbox';
-        default:
-          return null;
-      }
+      const byType = inputRole.hasOwnProperty(element.type) ? inputRole[element.type] : null;
+      return (byType === 'textbox' || byType === 'searchbox') && element.hasAttribute('list')
+        ? 'combobox'
+        : byType;
     }
-
     case 'SELECT':
-      if (element.hasAttribute('multiple') || (element as any).size > 1) {
-        return 'listbox';
-      }
-      return 'combobox';
+      return element.hasAttribute('multiple') || element.size > 1 ? 'listbox' : 'combobox';
   }
-
   return null;
 }
 
-function getExplicitRoles(element: Element): Array<string> | null {
-  const role = element.getAttribute('role');
-  if (role) {
-    return role.trim().split(' ');
-  }
-
-  return null;
-}
-
-// https://w3c.github.io/html-aria/#document-conformance-requirements-for-use-of-aria-attributes-in-html
 export function hasRole(element: Element, role: string): boolean {
-  const explicitRoles = getExplicitRoles(element);
-  if (explicitRoles !== null && explicitRoles.indexOf(role) >= 0) {
-    return true;
-  }
-
-  return role === getImplicitRole(element);
+  const explicit = element.getAttribute('role');
+  return (
+    (!!explicit && explicit.trim().split(' ').indexOf(role) >= 0) ||
+    role === getImplicitRole(element)
+  );
 }

@@ -8,13 +8,8 @@
  */
 
 import type {ViewTransitionProps} from 'shared/ReactTypes';
-
 import type {Fiber, FiberRoot} from './ReactInternalTypes';
-
-import type {Instance, TextInstance, Props} from './ReactFiberConfig';
-
-import type {OffscreenState} from './ReactFiberOffscreenComponent';
-
+import type {Instance} from './ReactFiberConfig';
 import type {ViewTransitionState} from './ReactFiberViewTransitionComponent';
 
 import {
@@ -99,110 +94,124 @@ import {
 import {trackAnimatingTask} from './ReactProfilerTimer';
 import {scheduleGestureTransitionEvent} from './ReactFiberWorkLoop';
 
-// Used during the apply phase to track whether a parent ViewTransition component
-// might have been affected by any mutations / relayouts below.
+// A gesture transition runs in reverse. The finished tree is rendered into a clone of the
+// root's container, which gives the snapshot of the "old" side; the mounted tree is the
+// "new" side. So what the render inserts exits, and what it deletes enters.
+
+// Whether a boundary below changed in a way that may have relaid out its parent boundary.
 let viewTransitionContextChanged: boolean = false;
 
-function detectMutationOrInsertClones(finishedWork: Fiber): boolean {
-  return true;
+// What is known about the tree that is being cloned or inserted.
+// Mutations in this subtree, or its layout may be affected.
+const CLONE_UPDATE = 0;
+// In an offscreen tree that reappears, above its first ViewTransition or HostComponent.
+const CLONE_EXIT = 1;
+// In an offscreen tree that reappears, above its first HostComponent.
+const CLONE_UNHIDE = 2;
+// As CLONE_UNHIDE, below the first HostComponent: only pairs are looked for.
+const CLONE_APPEARING_PAIR = 3;
+// Nothing changed here; walked only for the clones.
+const CLONE_UNCHANGED = 4;
+// In a newly mounted tree, above its first ViewTransition or HostComponent.
+const INSERT_EXIT = 5;
+// In a newly mounted tree, above its first HostComponent.
+const INSERT_APPEND = 6;
+// In a newly mounted tree, below the first HostComponent: only pairs are looked for.
+const INSERT_APPEARING_PAIR = 7;
+
+function isUnhiding(phase) {
+  return phase === CLONE_EXIT || phase === CLONE_UNHIDE;
 }
 
-const CLONE_UPDATE = 0; // Mutations in this subtree or potentially affected by layout.
-const CLONE_EXIT = 1; // Inside a reappearing offscreen before the next ViewTransition or HostComponent.
-const CLONE_UNHIDE = 2; // Inside a reappearing offscreen before the next HostComponent.
-const CLONE_APPEARING_PAIR = 3; // Like UNHIDE but we're already inside the first Host Component only finding pairs.
-const CLONE_UNCHANGED = 4; // Nothing in this tree was changed but we're still walking to clone it.
-const INSERT_EXIT = 5; // Inside a newly mounted tree before the next ViewTransition or HostComponent.
-const INSERT_APPEND = 6; // Inside a newly mounted tree before the next HostComponent.
-const INSERT_APPEARING_PAIR = 7; // Inside a newly mounted tree only finding pairs.
-type VisitPhase = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+function hasMutations(parentFiber) {
+  return (
+    parentFiber.alternate === null ||
+    (parentFiber.subtreeFlags & MutationMask) !== NoFlags
+  );
+}
 
-function applyViewTransitionToClones(
-  name: string,
-  className: ?string,
-  clones: Array<Instance>,
-  fiber: Fiber,
-): void {
-  // This gets called when we have found a pair, but after the clone in created. The clone is
-  // created by the insertion side. If the insertion side if found before the deletion side
-  // then this is called by the deletion. If the deletion is visited first then this is called
-  // later by the insertion when the clone has been created.
-  for (let i = 0; i < clones.length; i++) {
-    applyViewTransitionName(
-      clones[i],
-      i === 0
-        ? name
-        : // If we have multiple Host Instances below, we add a suffix to the name to give
-          // each one a unique name.
-          name + '_' + i,
-      className,
+function getTextInstance(fiber) {
+  const textInstance = fiber.stateNode;
+  if (textInstance === null) {
+    throw new Error(
+      'This should have a text node initialized. This error is likely ' +
+        'caused by a bug in React. Please file an issue.',
     );
   }
-  if (enableProfilerTimer && enableComponentPerformanceTrack) {
-    if (fiber._debugTask != null) {
-      trackAnimatingTask(fiber._debugTask);
+  return textInstance;
+}
+
+function addClone(boundary, clone) {
+  if (boundary !== null) {
+    if (boundary.clones === null) {
+      boundary.clones = [clone];
+    } else {
+      boundary.clones.push(clone);
     }
   }
 }
 
-function trackDeletedPairViewTransitions(deletion: Fiber): void {
-  if (
-    appearingViewTransitions === null ||
-    appearingViewTransitions.size === 0
-  ) {
-    // We've found all.
-    return;
+function applyViewTransitionToClones(name, className, clones, fiber) {
+  for (let i = 0; i < clones.length; i++) {
+    applyViewTransitionName(
+      clones[i],
+      i === 0 ? name : name + '_' + i,
+      className,
+    );
   }
+  if (
+    enableProfilerTimer &&
+    enableComponentPerformanceTrack &&
+    fiber._debugTask != null
+  ) {
+    trackAnimatingTask(fiber._debugTask);
+  }
+}
+
+// Pairs the mounted boundary `fiber`, which is going away, with the inserted boundary of
+// the same name. The clones of that one are null until it was visited; it names them then.
+function pairWithAppearing(appearing, fiber, name, className) {
+  const state: ViewTransitionState = fiber.stateNode;
+  appearing.paired = state;
+  state.paired = appearing;
+  const clones = appearing.clones;
+  if (clones !== null) {
+    applyViewTransitionToClones(name, className, clones, fiber);
+  }
+}
+
+function trackDeletedPairViewTransitions(deletion) {
   const pairs = appearingViewTransitions;
-  if ((deletion.subtreeFlags & ViewTransitionNamedStatic) === NoFlags) {
-    // This has no named view transitions in its subtree.
+  if (
+    pairs === null ||
+    pairs.size === 0 ||
+    (deletion.subtreeFlags & ViewTransitionNamedStatic) === NoFlags
+  ) {
     return;
   }
   let child = deletion.child;
   while (child !== null) {
-    if (child.tag === OffscreenComponent && child.memoizedState !== null) {
-      // This tree was already hidden so we skip it.
-    } else {
+    // A tree that was hidden already is skipped.
+    if (child.tag !== OffscreenComponent || child.memoizedState === null) {
       if (
         child.tag === ViewTransitionComponent &&
         (child.flags & ViewTransitionNamedStatic) !== NoFlags
       ) {
         const props: ViewTransitionProps = child.memoizedProps;
         const name = props.name;
-        if (name != null && name !== 'auto') {
-          const pair = pairs.get(name);
-          if (pair !== undefined) {
-            // Delete the entry so that we know when we've found all of them
-            // and can stop searching (size reaches zero).
-            pairs.delete(name);
-            const className: ?string = getViewTransitionClassName(
-              props.default,
-              props.share,
-            );
-            if (className !== 'none') {
-              // TODO: Since the deleted instance already has layout we could
-              // check if it's in the viewport and if not skip the pairing.
-              // It would currently cause layout thrash though so if we did that
-              // we need to avoid inserting the root of the cloned trees until
-              // the end.
-
-              // The "old" instance is actually the one we're inserting.
-              const oldInstance: ViewTransitionState = pair;
-              // The "new" instance is the already mounted one we're deleting.
-              const newInstance: ViewTransitionState = child.stateNode;
-              oldInstance.paired = newInstance;
-              newInstance.paired = oldInstance;
-              const clones = oldInstance.clones;
-              if (clones !== null) {
-                // If we have clones that means that we've already visited this
-                // ViewTransition boundary before and we can now apply the name
-                // to those clones. Otherwise, we have to wait until we clone it.
-                applyViewTransitionToClones(name, className, clones, child);
-              }
-            }
-            if (pairs.size === 0) {
-              break;
-            }
+        const pair =
+          name != null && name !== 'auto' ? pairs.get(name) : undefined;
+        if (pair !== undefined) {
+          pairs.delete(name);
+          const className = getViewTransitionClassName(
+            props.default,
+            props.share,
+          );
+          if (className !== 'none') {
+            pairWithAppearing(pair, child, name as any, className);
+          }
+          if (pairs.size === 0) {
+            break;
           }
         }
       }
@@ -212,46 +221,20 @@ function trackDeletedPairViewTransitions(deletion: Fiber): void {
   }
 }
 
-function trackEnterViewTransitions(deletion: Fiber): void {
+function trackEnterViewTransitions(deletion) {
   if (deletion.tag === ViewTransitionComponent) {
     const props: ViewTransitionProps = deletion.memoizedProps;
     const name = getViewTransitionName(props, deletion.stateNode);
-    const pair =
-      appearingViewTransitions !== null
-        ? appearingViewTransitions.get(name)
-        : undefined;
-    const className: ?string = getViewTransitionClassName(
+    const pairs = appearingViewTransitions;
+    const pair = pairs !== null ? pairs.get(name) : undefined;
+    const className = getViewTransitionClassName(
       props.default,
       pair !== undefined ? props.share : props.enter,
     );
-    if (className !== 'none') {
-      if (pair !== undefined) {
-        // TODO: Since the deleted instance already has layout we could
-        // check if it's in the viewport and if not skip the pairing.
-        // It would currently cause layout thrash though so if we did that
-        // we need to avoid inserting the root of the cloned trees until
-        // the end.
-
-        // Delete the entry so that we know when we've found all of them
-        // and can stop searching (size reaches zero).
-        // $FlowFixMe[incompatible-use]: Refined by the pair.
-        appearingViewTransitions.delete(name);
-        // The "old" instance is actually the one we're inserting.
-        const oldInstance: ViewTransitionState = pair;
-        // The "new" instance is the already mounted one we're deleting.
-        const newInstance: ViewTransitionState = deletion.stateNode;
-        oldInstance.paired = newInstance;
-        newInstance.paired = oldInstance;
-        const clones = oldInstance.clones;
-        if (clones !== null) {
-          // If we have clones that means that we've already visited this
-          // ViewTransition boundary before and we can now apply the name
-          // to those clones. Otherwise, we have to wait until we clone it.
-          applyViewTransitionToClones(name, className, clones, deletion);
-        }
-      }
+    if (className !== 'none' && pair !== undefined) {
+      pairs.delete(name);
+      pairWithAppearing(pair, deletion, name, className);
     }
-    // Look for more pairs deeper in the tree.
     trackDeletedPairViewTransitions(deletion);
   } else if ((deletion.subtreeFlags & ViewTransitionStatic) !== NoFlags) {
     let child = deletion.child;
@@ -264,66 +247,42 @@ function trackEnterViewTransitions(deletion: Fiber): void {
   }
 }
 
-function applyAppearingPairViewTransition(child: Fiber): void {
-  // Normally these helpers do recursive calls but since insertion/offscreen is forked
-  // we call this helper from those loops instead. This must be called only on
-  // ViewTransitionComponent that has already had their clones filled.
-  if ((child.flags & ViewTransitionNamedStatic) !== NoFlags) {
-    const state: ViewTransitionState = child.stateNode;
-    // If this is not yet paired, it doesn't mean that we won't pair it later when
-    // we find the deletion side. If that's the case then we'll add the names to
-    // the clones then.
-    if (state.paired) {
-      const props: ViewTransitionProps = child.memoizedProps;
-      if (props.name == null || props.name === 'auto') {
-        throw new Error(
-          'Found a pair with an auto name. This is a bug in React.',
-        );
-      }
-      const name = props.name;
-      // Note that this class name that doesn't actually really matter because the
-      // "new" side will be the one that wins in practice.
-      const className: ?string = getViewTransitionClassName(
-        props.default,
-        props.share,
-      );
-      if (className !== 'none') {
-        const clones = state.clones;
-        // If there are no clones at this point, that should mean that there are no
-        // HostComponent children in this ViewTransition.
-        if (clones !== null) {
-          applyViewTransitionToClones(name, className, clones, child);
-        }
-        scheduleGestureTransitionEvent(child, props.onGestureShare);
-      }
+// The apply functions below take a ViewTransition fiber whose clones were collected already.
+
+function applyAppearingPairViewTransition(child) {
+  if ((child.flags & ViewTransitionNamedStatic) === NoFlags) {
+    return;
+  }
+  const state: ViewTransitionState = child.stateNode;
+  // Without a pair so far: if the deletion side still turns up, it names the clones then.
+  if (!state.paired) {
+    return;
+  }
+  const props: ViewTransitionProps = child.memoizedProps;
+  const name = props.name;
+  if (name == null || name === 'auto') {
+    throw new Error('Found a pair with an auto name. This is a bug in React.');
+  }
+  const className = getViewTransitionClassName(props.default, props.share);
+  if (className !== 'none') {
+    if (state.clones !== null) {
+      applyViewTransitionToClones(name, className, state.clones, child);
     }
+    scheduleGestureTransitionEvent(child, props.onGestureShare);
   }
 }
 
-function applyExitViewTransition(placement: Fiber): void {
-  // Normally these helpers do recursive calls but since insertion/offscreen is forked
-  // we call this helper from those loops instead. This must be called only on
-  // ViewTransitionComponent that has already had their clones filled.
+function applyExitViewTransition(placement) {
   const state: ViewTransitionState = placement.stateNode;
   const props: ViewTransitionProps = placement.memoizedProps;
   const name = getViewTransitionName(props, state);
-  const className: ?string = getViewTransitionClassName(
+  const className = getViewTransitionClassName(
     props.default,
-    // Note that just because we don't have a pair yet doesn't mean we won't find one
-    // later. However, that doesn't matter because if we do the class name that wins
-    // is the one applied by the "new" side anyway.
     state.paired ? props.share : props.exit,
   );
   if (className !== 'none') {
-    // TODO: Ideally we could determine if this exit is in the viewport and
-    // exclude it otherwise but that would require waiting until we insert
-    // and layout the clones first. Currently wait until the view transition
-    // starts before reading the layout.
-    const clones = state.clones;
-    // If there are no clones at this point, that should mean that there are no
-    // HostComponent children in this ViewTransition.
-    if (clones !== null) {
-      applyViewTransitionToClones(name, className, clones, placement);
+    if (state.clones !== null) {
+      applyViewTransitionToClones(name, className, state.clones, placement);
     }
     if (state.paired) {
       scheduleGestureTransitionEvent(placement, props.onGestureShare);
@@ -336,751 +295,370 @@ function applyExitViewTransition(placement: Fiber): void {
   }
 }
 
-function applyNestedViewTransition(child: Fiber): void {
-  const state: ViewTransitionState = child.stateNode;
-  const props: ViewTransitionProps = child.memoizedProps;
-  const name = getViewTransitionName(props, state);
-  const className: ?string = getViewTransitionClassName(
-    props.default,
-    props.update,
+// `classProps` has the class: for a boundary that rendered, the props of its current
+// fiber, whose class is the one that wins in the normal direction.
+function applyUpdateViewTransition(fiber, classProps) {
+  const state: ViewTransitionState = fiber.stateNode;
+  const name = getViewTransitionName(fiber.memoizedProps, state);
+  const className = getViewTransitionClassName(
+    classProps.default,
+    classProps.update,
   );
-  if (className !== 'none') {
-    const clones = state.clones;
-    // If there are no clones at this point, that should mean that there are no
-    // HostComponent children in this ViewTransition.
-    if (clones !== null) {
-      applyViewTransitionToClones(name, className, clones, child);
-    }
+  if (className !== 'none' && state.clones !== null) {
+    applyViewTransitionToClones(name, className, state.clones, fiber);
   }
 }
 
-function applyUpdateViewTransition(current: Fiber, finishedWork: Fiber): void {
-  const state: ViewTransitionState = finishedWork.stateNode;
-  // Updates can have conflicting names and classNames.
-  // Since we're doing a reverse animation the "new" state is actually the current
-  // and the "old" state is the finishedWork.
-  const newProps: ViewTransitionProps = current.memoizedProps;
-  const oldProps: ViewTransitionProps = finishedWork.memoizedProps;
-  const oldName = getViewTransitionName(oldProps, state);
-  // This className applies only if there are fewer child DOM nodes than
-  // before or if this update should've been cancelled but we ended up with
-  // a parent animating so we need to animate the child too. Otherwise
-  // the "new" state wins. Since "new" normally wins, that's usually what
-  // we would use. However, since this animation is going in reverse we actually
-  // want the props from "current" since that's the class that would've won if
-  // it was the normal direction. To preserve the same effect in either direction.
-  const className: ?string = getViewTransitionClassName(
-    newProps.default,
-    newProps.update,
-  );
-  if (className === 'none') {
-    // If update is "none" then we don't have to apply a name. Since we won't animate this boundary.
-    return;
-  }
-  const clones = state.clones;
-  // If there are no clones at this point, that should mean that there are no
-  // HostComponent children in this ViewTransition.
-  if (clones !== null) {
-    applyViewTransitionToClones(oldName, className, clones, finishedWork);
+function applyViewTransitionForPhase(fiber, phase, updateClassProps) {
+  if (phase === CLONE_EXIT || phase === INSERT_EXIT) {
+    applyExitViewTransition(fiber);
+  } else if (phase === CLONE_UPDATE) {
+    applyUpdateViewTransition(fiber, updateClassProps);
+  } else if (phase !== CLONE_UNCHANGED) {
+    applyAppearingPairViewTransition(fiber);
   }
 }
 
-function recursivelyInsertNew(
-  parentFiber: Fiber,
-  hostParentClone: Instance,
-  parentViewTransition: null | ViewTransitionState,
-  visitPhase: VisitPhase,
-): void {
+// New host instances are inserted as they are, not cloned.
+function insertNewChildren(parentFiber, parentClone, boundary, phase) {
   if (
-    visitPhase === INSERT_APPEARING_PAIR &&
-    parentViewTransition === null &&
+    phase === INSERT_APPEARING_PAIR &&
+    boundary === null &&
     (parentFiber.subtreeFlags & (ViewTransitionNamedStatic | Placement)) ===
       NoFlags
   ) {
-    // We're just searching for pairs or insertion effects but we have reached the end.
     return;
   }
   let child = parentFiber.child;
   while (child !== null) {
-    recursivelyInsertNewFiber(
-      child,
-      hostParentClone,
-      parentViewTransition,
-      visitPhase,
-    );
+    insertNewFiber(child, parentClone, boundary, phase);
     child = child.sibling;
   }
 }
 
-function recursivelyInsertNewFiber(
-  finishedWork: Fiber,
-  hostParentClone: Instance,
-  parentViewTransition: null | ViewTransitionState,
-  visitPhase: VisitPhase,
-): void {
+function insertNewFiber(finishedWork, parentClone, boundary, phase) {
   switch (finishedWork.tag) {
-    case FunctionComponent:
-    case ForwardRef:
-    case MemoComponent:
-    case SimpleMemoComponent: {
-      recursivelyInsertNew(
-        finishedWork,
-        hostParentClone,
-        parentViewTransition,
-        visitPhase,
-      );
-      if (finishedWork.flags & Update) {
-        // Insertion Effects are mounted temporarily during the rendering of the snapshot.
-        // This does not affect cloned Offscreen content since those would've been mounted
-        // while inside the offscreen tree already.
-        // Note that because we are mounting a clone of the DOM tree and the previous DOM
-        // tree remains mounted during the snapshot, we can't unmount any previous insertion
-        // effects. This can lead to conflicts but that is similar to what can happen with
-        // conflicts for two mounted Activity boundaries.
-        commitHookEffectListMount(HookInsertion | HookHasEffect, finishedWork);
-      }
-      break;
-    }
-    case HostHoistable: {
+    case HostHoistable:
       if (supportsResources) {
-        // TODO: Hoistables should get optimistically inserted and then removed.
-        recursivelyInsertNew(
-          finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
+        insertNewChildren(finishedWork, parentClone, boundary, phase);
         break;
       }
-      // Fall through
-    }
-    case HostSingleton: {
+    // Falls through: without resources, a hoistable is a singleton or a plain host component.
+    case HostSingleton:
       if (supportsSingletons) {
-        recursivelyInsertNew(
-          finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
-
-        if (__DEV__) {
-          // We cannot apply mutations to Host Singletons since by definition
-          // they cannot be cloned. Therefore we warn in DEV if this commit
-          // had any effect.
-          if (finishedWork.flags & Update) {
-            console.error(
-              'startGestureTransition() caused something to render a new <%s>. ' +
-                'This is not possible in the current implementation. ' +
-                "Make sure that the swipe doesn't mount any new <%s> elements.",
-              finishedWork.type,
-              finishedWork.type,
-            );
-          }
+        insertNewChildren(finishedWork, parentClone, boundary, phase);
+        if (__DEV__ && finishedWork.flags & Update) {
+          console.error(
+            'startGestureTransition() caused something to render a new <%s>. ' +
+              'This is not possible in the current implementation. ' +
+              "Make sure that the swipe doesn't mount any new <%s> elements.",
+            finishedWork.type,
+            finishedWork.type,
+          );
         }
         break;
       }
-      // Fall through
-    }
+    // Falls through
     case HostComponent: {
       const instance: Instance = finishedWork.stateNode;
-      // For insertions we don't need to clone. It's already new state node.
-      if (visitPhase !== INSERT_APPEARING_PAIR) {
-        appendChild(hostParentClone, instance);
+      if (phase !== INSERT_APPEARING_PAIR) {
+        appendChild(parentClone, instance);
         trackHostMutation();
-        recursivelyInsertNew(
-          finishedWork,
-          instance,
-          null,
-          INSERT_APPEARING_PAIR,
-        );
-      } else {
-        recursivelyInsertNew(finishedWork, instance, null, visitPhase);
       }
-      if (parentViewTransition !== null) {
-        if (parentViewTransition.clones === null) {
-          parentViewTransition.clones = [instance];
-        } else {
-          parentViewTransition.clones.push(instance);
-        }
-      }
+      insertNewChildren(finishedWork, instance, null, INSERT_APPEARING_PAIR);
+      addClone(boundary, instance);
       break;
     }
     case HostText: {
-      const textInstance: TextInstance = finishedWork.stateNode;
-      // $FlowFixMe[invalid-compare]
-      if (textInstance === null) {
-        throw new Error(
-          'This should have a text node initialized. This error is likely ' +
-            'caused by a bug in React. Please file an issue.',
-        );
-      }
-      // For insertions we don't need to clone. It's already new state node.
-      if (visitPhase !== INSERT_APPEARING_PAIR) {
-        appendChild(hostParentClone, textInstance);
+      const textInstance = getTextInstance(finishedWork);
+      if (phase !== INSERT_APPEARING_PAIR) {
+        appendChild(parentClone, textInstance);
         trackHostMutation();
       }
       break;
     }
-    case HostPortal: {
-      // TODO: Consider what should happen to Portals. For now we exclude them.
+    case HostPortal:
+      // TODO: portals are left out.
       break;
-    }
-    case OffscreenComponent: {
-      const newState: OffscreenState | null = finishedWork.memoizedState;
-      const isHidden = newState !== null;
-      if (!isHidden) {
-        // Only insert nodes if this tree is going to be visible. No need to
-        // insert invisible content.
-        // Since there was no mutation to this node, it couldn't have changed
-        // visibility so we don't need to update visitPhase here.
-        recursivelyInsertNew(
-          finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
+    case OffscreenComponent:
+      // Hidden content is not inserted.
+      if (finishedWork.memoizedState === null) {
+        insertNewChildren(finishedWork, parentClone, boundary, phase);
       }
       break;
-    }
-    case ViewTransitionComponent:
-      const prevMutationContext = pushMutationContext();
-      const viewTransitionState: ViewTransitionState = finishedWork.stateNode;
-      // TODO: If this was already cloned by a previous pass we can reuse those clones.
-      viewTransitionState.clones = null;
-      let nextPhase: VisitPhase;
-      if (visitPhase === INSERT_EXIT) {
-        // This was an Enter of a ViewTransition. We now move onto inserting the inner
-        // HostComponents and finding inner pairs.
-        nextPhase = INSERT_APPEND;
-      } else {
-        nextPhase = visitPhase;
-      }
-      recursivelyInsertNew(
+    case ViewTransitionComponent: {
+      const prevMutation = pushMutationContext();
+      const state: ViewTransitionState = finishedWork.stateNode;
+      state.clones = null;
+      insertNewChildren(
         finishedWork,
-        hostParentClone,
-        viewTransitionState,
-        nextPhase,
+        parentClone,
+        state,
+        phase === INSERT_EXIT ? INSERT_APPEND : phase,
       );
-      // After we've inserted the new nodes into the "clones" set we can apply share
-      // or exit transitions to them.
-      if (visitPhase === INSERT_EXIT) {
-        applyExitViewTransition(finishedWork);
-      } else if (
-        visitPhase === INSERT_APPEARING_PAIR ||
-        visitPhase === INSERT_APPEND
-      ) {
-        applyAppearingPairViewTransition(finishedWork);
-      }
-      popMutationContext(prevMutationContext);
-      break;
-    default: {
-      recursivelyInsertNew(
-        finishedWork,
-        hostParentClone,
-        parentViewTransition,
-        visitPhase,
-      );
+      applyViewTransitionForPhase(finishedWork, phase, finishedWork.memoizedProps);
+      popMutationContext(prevMutation);
       break;
     }
+    default:
+      insertNewChildren(finishedWork, parentClone, boundary, phase);
+      switch (finishedWork.tag) {
+        case FunctionComponent:
+        case ForwardRef:
+        case MemoComponent:
+        case SimpleMemoComponent:
+          if (finishedWork.flags & Update) {
+            // Insertion effects are mounted for the snapshot only; see unmountNewInsertionEffects.
+            // Those of the previous tree stay: its DOM stays mounted beside the clone.
+            commitHookEffectListMount(
+              HookInsertion | HookHasEffect,
+              finishedWork,
+            );
+          }
+      }
   }
 }
 
-function recursivelyInsertClonesFromExistingTree(
-  parentFiber: Fiber,
-  hostParentClone: Instance,
-  parentViewTransition: null | ViewTransitionState,
-  visitPhase: VisitPhase,
-): void {
+// Inserts clones of the host instances of a subtree in which nothing mutated.
+function cloneUnchangedChildren(parentFiber, parentClone, boundary, phase) {
   let child = parentFiber.child;
   while (child !== null) {
     switch (child.tag) {
       case HostComponent: {
-        const instance: Instance = child.stateNode;
-        let nextPhase: VisitPhase;
-        switch (visitPhase) {
-          case CLONE_EXIT:
-          case CLONE_UNHIDE:
-          case CLONE_APPEARING_PAIR:
-            // If this was an unhide, we need to keep going if there are any named
-            // pairs in this subtree, since they might need to be marked.
-            nextPhase =
-              (child.subtreeFlags & ViewTransitionNamedStatic) !== NoFlags
-                ? CLONE_APPEARING_PAIR
-                : CLONE_UNCHANGED;
-            break;
-          default:
-            // We've found any "layout" View Transitions at this point so we can bail.
-            nextPhase = CLONE_UNCHANGED;
+        // Only named pairs in a tree that reappears need a handle on their clones: a shallow
+        // clone, and on with the walk. Anything else is one deep clone.
+        const hasPairsBelow =
+          (isUnhiding(phase) || phase === CLONE_APPEARING_PAIR) &&
+          (child.subtreeFlags & ViewTransitionNamedStatic) !== NoFlags;
+        const clone = cloneMutableInstance(child.stateNode, !hasPairsBelow);
+        if (hasPairsBelow) {
+          cloneUnchangedChildren(child, clone, null, CLONE_APPEARING_PAIR);
         }
-        let clone: Instance;
-        if (nextPhase !== CLONE_UNCHANGED) {
-          // We might need a handle on these clones, so we need to do a shallow clone
-          // and keep going.
-          clone = cloneMutableInstance(instance, false);
-          recursivelyInsertClonesFromExistingTree(
-            child,
-            clone,
-            null,
-            nextPhase,
-          );
-        } else {
-          // If we have no mutations in this subtree, and we don't need a handle on the
-          // clones, then we can do a deep clone instead and bailout.
-          clone = cloneMutableInstance(instance, true);
-          // TODO: We may need to transfer some DOM state such as scroll position
-          // for the deep clones.
-          // TODO: If there's a manual view-transition-name inside the clone we
-          // should ideally remove it from the original and then restore it in mutation
-          // phase. Otherwise it leads to duplicate names.
-        }
-        appendChild(hostParentClone, clone);
-        if (parentViewTransition !== null) {
-          if (parentViewTransition.clones === null) {
-            parentViewTransition.clones = [clone];
-          } else {
-            parentViewTransition.clones.push(clone);
-          }
-        }
-        if (visitPhase === CLONE_EXIT || visitPhase === CLONE_UNHIDE) {
+        appendChild(parentClone, clone);
+        addClone(boundary, clone);
+        if (isUnhiding(phase)) {
           unhideInstance(clone, child.memoizedProps);
           trackHostMutation();
         }
         break;
       }
       case HostText: {
-        const textInstance: TextInstance = child.stateNode;
-        // $FlowFixMe[invalid-compare]
-        if (textInstance === null) {
-          throw new Error(
-            'This should have a text node initialized. This error is likely ' +
-              'caused by a bug in React. Please file an issue.',
-          );
-        }
-        const clone = cloneMutableTextInstance(textInstance);
-        appendChild(hostParentClone, clone);
-        if (visitPhase === CLONE_EXIT || visitPhase === CLONE_UNHIDE) {
+        const clone = cloneMutableTextInstance(getTextInstance(child));
+        appendChild(parentClone, clone);
+        if (isUnhiding(phase)) {
           unhideTextInstance(clone, child.memoizedProps);
           trackHostMutation();
         }
         break;
       }
-      case HostPortal: {
-        // TODO: Consider what should happen to Portals. For now we exclude them.
+      case HostPortal:
         break;
-      }
-      case OffscreenComponent: {
-        const newState: OffscreenState | null = child.memoizedState;
-        const isHidden = newState !== null;
-        if (!isHidden) {
-          // Only insert clones if this tree is going to be visible. No need to
-          // clone invisible content.
-          // TODO: If this is visible but detached it should still be cloned.
-          // Since there was no mutation to this node, it couldn't have changed
-          // visibility so we don't need to update visitPhase here.
-          recursivelyInsertClonesFromExistingTree(
-            child,
-            hostParentClone,
-            parentViewTransition,
-            visitPhase,
-          );
+      case OffscreenComponent:
+        // Hidden content is not cloned.
+        if (child.memoizedState === null) {
+          cloneUnchangedChildren(child, parentClone, boundary, phase);
         }
         break;
-      }
-      case ViewTransitionComponent:
-        const prevMutationContext = pushMutationContext();
-        const viewTransitionState: ViewTransitionState = child.stateNode;
-        // TODO: If this was already cloned by a previous pass we can reuse those clones.
-        viewTransitionState.clones = null;
-        // "Existing" view transitions are in subtrees that didn't update so
-        // this is a "current". We normally clear this upon rerendering
-        // but we use this flag to track changes from layout in the commit.
-        // So we need it to be cleared before we do that.
-        // TODO: Use some other temporary state to track this.
+      case ViewTransitionComponent: {
+        const prevMutation = pushMutationContext();
+        const state: ViewTransitionState = child.stateNode;
+        state.clones = null;
+        // This is a current fiber, which was not rendered again, so its Update flag was not
+        // cleared; the commit uses the flag to track layout changes and needs it clear.
         child.flags &= ~Update;
-        let nextPhase: VisitPhase;
-        if (visitPhase === CLONE_EXIT) {
-          // This was an Enter of a ViewTransition. We now move onto unhiding the inner
-          // HostComponents and finding inner pairs.
-          nextPhase = CLONE_UNHIDE;
-          // TODO: Mark the name and find a pair.
-        } else if (visitPhase === CLONE_UPDATE) {
-          // If the tree had no mutations and we've found the top most ViewTransition
-          // then this is the one we might apply the "layout" state too if it has changed
-          // position. After we've found its HostComponents we can bail out.
-          nextPhase = CLONE_UNCHANGED;
-        } else {
-          nextPhase = visitPhase;
-        }
-        recursivelyInsertClonesFromExistingTree(
+        cloneUnchangedChildren(
           child,
-          hostParentClone,
-          viewTransitionState,
-          nextPhase,
+          parentClone,
+          state,
+          phase === CLONE_EXIT
+            ? CLONE_UNHIDE
+            : phase === CLONE_UPDATE
+              ? CLONE_UNCHANGED
+              : phase,
         );
-        // After we've collected the cloned instances, we can apply exit or share transitions
-        // to them.
-        if (visitPhase === CLONE_EXIT) {
-          applyExitViewTransition(child);
-        } else if (
-          visitPhase === CLONE_APPEARING_PAIR ||
-          visitPhase === CLONE_UNHIDE
-        ) {
-          applyAppearingPairViewTransition(child);
-        } else if (visitPhase === CLONE_UPDATE) {
-          applyNestedViewTransition(child);
-        }
-        popMutationContext(prevMutationContext);
-        break;
-      default: {
-        recursivelyInsertClonesFromExistingTree(
-          child,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
+        applyViewTransitionForPhase(child, phase, child.memoizedProps);
+        popMutationContext(prevMutation);
         break;
       }
+      default:
+        cloneUnchangedChildren(child, parentClone, boundary, phase);
     }
     child = child.sibling;
   }
 }
 
-function recursivelyInsertClones(
-  parentFiber: Fiber,
-  hostParentClone: Instance,
-  parentViewTransition: null | ViewTransitionState,
-  visitPhase: VisitPhase,
-) {
+function insertChildClones(parentFiber, parentClone, boundary, phase) {
   const deletions = parentFiber.deletions;
   if (deletions !== null) {
     for (let i = 0; i < deletions.length; i++) {
-      const childToDelete = deletions[i];
-      trackEnterViewTransitions(childToDelete);
-      // Normally we would only mark something as triggering a mutation if there was
-      // actually a HostInstance below here. If this tree didn't contain a HostInstances
-      // we shouldn't trigger a mutation even though a virtual component was deleted.
+      trackEnterViewTransitions(deletions[i]);
       trackHostMutation();
     }
   }
 
-  if (
-    parentFiber.alternate === null ||
-    (parentFiber.subtreeFlags & MutationMask) !== NoFlags
-  ) {
-    // If we have mutations or if this is a newly inserted tree, clone as we go.
+  if (hasMutations(parentFiber)) {
     let child = parentFiber.child;
     while (child !== null) {
-      insertDestinationClonesOfFiber(
-        child,
-        hostParentClone,
-        parentViewTransition,
-        visitPhase,
-      );
+      insertClonesOfFiber(child, parentClone, boundary, phase);
       child = child.sibling;
     }
   } else {
-    // Once we reach a subtree with no more mutations we can bail out.
-    // However, we must still insert deep clones of the HostComponents.
-    recursivelyInsertClonesFromExistingTree(
-      parentFiber,
-      hostParentClone,
-      parentViewTransition,
-      visitPhase,
-    );
+    cloneUnchangedChildren(parentFiber, parentClone, boundary, phase);
   }
 }
 
-function insertDestinationClonesOfFiber(
-  finishedWork: Fiber,
-  hostParentClone: Instance,
-  parentViewTransition: null | ViewTransitionState,
-  visitPhase: VisitPhase,
-) {
+function insertClonesOfFiber(finishedWork, parentClone, boundary, phase) {
   const current = finishedWork.alternate;
   if (current === null) {
-    // This is a newly mounted subtree. Insert any HostComponents and trigger
-    // Enter transitions.
-    recursivelyInsertNewFiber(
-      finishedWork,
-      hostParentClone,
-      parentViewTransition,
-      INSERT_EXIT,
-    );
+    insertNewFiber(finishedWork, parentClone, boundary, INSERT_EXIT);
     return;
   }
 
   const flags = finishedWork.flags;
-  // The effect flag should be checked *after* we refine the type of fiber,
-  // because the fiber tag is more specific. An exception is any flag related
-  // to reconciliation, because those can be set on all fiber types.
   switch (finishedWork.tag) {
-    case HostHoistable: {
+    case HostHoistable:
       if (supportsResources) {
-        // TODO: Hoistables should get optimistically inserted and then removed.
-        recursivelyInsertClones(
-          finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
+        insertChildClones(finishedWork, parentClone, boundary, phase);
         break;
       }
-      // Fall through
-    }
-    case HostSingleton: {
+    // Falls through
+    case HostSingleton:
       if (supportsSingletons) {
-        recursivelyInsertClones(
-          finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          visitPhase,
-        );
-        if (__DEV__) {
-          // We cannot apply mutations to Host Singletons since by definition
-          // they cannot be cloned. Therefore we warn in DEV if this commit
-          // had any effect.
-          if (flags & Update) {
-            const newProps = finishedWork.memoizedProps;
-            const oldProps = current.memoizedProps;
-            const instance = finishedWork.stateNode;
-            const type = finishedWork.type;
-            const prev = pushMutationContext();
-
-            try {
-              // Since we currently don't have a separate diffing algorithm for
-              // individual properties, the Update flag can be a false positive.
-              // We have to apply the new props first o detect any mutations and
-              // then revert them.
-              commitUpdate(instance, type, oldProps, newProps, finishedWork);
-              if (viewTransitionMutationContext) {
-                console.error(
-                  'startGestureTransition() caused something to mutate <%s>. ' +
-                    'This is not possible in the current implementation. ' +
-                    "Make sure that the swipe doesn't update any state which " +
-                    'causes <%s> to change.',
-                  finishedWork.type,
-                  finishedWork.type,
-                );
-              }
-              // Revert
-              commitUpdate(instance, type, newProps, oldProps, finishedWork);
-            } finally {
-              popMutationContext(prev);
+        insertChildClones(finishedWork, parentClone, boundary, phase);
+        if (__DEV__ && flags & Update) {
+          // A singleton cannot be cloned, so it must not change. Update may be a false positive:
+          // the new props are applied to see whether anything mutates, and reverted.
+          const newProps = finishedWork.memoizedProps;
+          const oldProps = current.memoizedProps;
+          const instance = finishedWork.stateNode;
+          const type = finishedWork.type;
+          const prevMutation = pushMutationContext();
+          try {
+            commitUpdate(instance, type, oldProps, newProps, finishedWork);
+            if (viewTransitionMutationContext) {
+              console.error(
+                'startGestureTransition() caused something to mutate <%s>. ' +
+                  'This is not possible in the current implementation. ' +
+                  "Make sure that the swipe doesn't update any state which " +
+                  'causes <%s> to change.',
+                type,
+                type,
+              );
             }
+            commitUpdate(instance, type, newProps, oldProps, finishedWork);
+          } finally {
+            popMutationContext(prevMutation);
           }
         }
         break;
       }
-      // Fall through
-    }
+    // Falls through
     case HostComponent: {
-      const instance: Instance = finishedWork.stateNode;
-      let clone: Instance;
-      if (finishedWork.child === null) {
-        // This node is terminal. We still do a deep clone in case this has user
-        // inserted content, text content or dangerouslySetInnerHTML.
-        clone = cloneMutableInstance(instance, true);
-        if (finishedWork.flags & ContentReset) {
-          resetTextContent(clone);
-          trackHostMutation();
-        }
-      } else {
-        // If we have children we'll clone them as we walk the tree so we just
-        // do a shallow clone here.
-        clone = cloneMutableInstance(instance, false);
+      // A node without child fibers is cloned deeply for what else it holds: text content,
+      // innerHTML, nodes that the user inserted.
+      const isTerminal = finishedWork.child === null;
+      const clone = cloneMutableInstance(finishedWork.stateNode, isTerminal);
+      if (isTerminal && flags & ContentReset) {
+        resetTextContent(clone);
+        trackHostMutation();
       }
-
       if (flags & Update) {
-        const newProps = finishedWork.memoizedProps;
-        const oldProps = current.memoizedProps;
-        const type = finishedWork.type;
-        // Apply the delta to the clone.
-        commitUpdate(clone, type, oldProps, newProps, finishedWork);
-      }
-
-      if (visitPhase === CLONE_EXIT || visitPhase === CLONE_UNHIDE) {
-        appendChild(hostParentClone, clone);
-        unhideInstance(clone, finishedWork.memoizedProps);
-        recursivelyInsertClones(
-          finishedWork,
+        commitUpdate(
           clone,
-          null,
-          CLONE_APPEARING_PAIR,
+          finishedWork.type,
+          current.memoizedProps,
+          finishedWork.memoizedProps,
+          finishedWork,
         );
+      }
+      appendChild(parentClone, clone);
+      if (isUnhiding(phase)) {
+        unhideInstance(clone, finishedWork.memoizedProps);
+        insertChildClones(finishedWork, clone, null, CLONE_APPEARING_PAIR);
         trackHostMutation();
       } else {
-        appendChild(hostParentClone, clone);
-        recursivelyInsertClones(finishedWork, clone, null, visitPhase);
+        insertChildClones(finishedWork, clone, null, phase);
       }
-      if (parentViewTransition !== null) {
-        if (parentViewTransition.clones === null) {
-          parentViewTransition.clones = [clone];
-        } else {
-          parentViewTransition.clones.push(clone);
-        }
-      }
+      addClone(boundary, clone);
       break;
     }
     case HostText: {
-      const textInstance: TextInstance = finishedWork.stateNode;
-      // $FlowFixMe[invalid-compare]
-      if (textInstance === null) {
-        throw new Error(
-          'This should have a text node initialized. This error is likely ' +
-            'caused by a bug in React. Please file an issue.',
-        );
-      }
-      const clone = cloneMutableTextInstance(textInstance);
+      const clone = cloneMutableTextInstance(getTextInstance(finishedWork));
       if (flags & Update) {
-        const newText: string = finishedWork.memoizedProps;
-        const oldText: string = current.memoizedProps;
-        commitTextUpdate(clone, newText, oldText);
+        commitTextUpdate(
+          clone,
+          finishedWork.memoizedProps,
+          current.memoizedProps,
+        );
         trackHostMutation();
       }
-      appendChild(hostParentClone, clone);
-      if (visitPhase === CLONE_EXIT || visitPhase === CLONE_UNHIDE) {
+      appendChild(parentClone, clone);
+      if (isUnhiding(phase)) {
         unhideTextInstance(clone, finishedWork.memoizedProps);
         trackHostMutation();
       }
       break;
     }
-    case HostPortal: {
-      // TODO: Consider what should happen to Portals. For now we exclude them.
+    case HostPortal:
       break;
-    }
-    case OffscreenComponent: {
-      const newState: OffscreenState | null = finishedWork.memoizedState;
-      const isHidden = newState !== null;
-      if (!isHidden) {
-        // Only insert clones if this tree is going to be visible. No need to
-        // clone invisible content.
-        // TODO: If this is visible but detached it should still be cloned.
-        let nextPhase: VisitPhase;
-        if (visitPhase === CLONE_UPDATE && (flags & Visibility) !== NoFlags) {
-          // This is the root of an appear. We need to trigger Enter transitions.
-          nextPhase = CLONE_EXIT;
-        } else {
-          nextPhase = visitPhase;
-        }
-        recursivelyInsertClones(
+    case OffscreenComponent:
+      if (finishedWork.memoizedState === null) {
+        // Visible. If it was hidden before, this is the root of an appearing tree.
+        insertChildClones(
           finishedWork,
-          hostParentClone,
-          parentViewTransition,
-          nextPhase,
+          parentClone,
+          boundary,
+          phase === CLONE_UPDATE && (flags & Visibility) !== NoFlags
+            ? CLONE_EXIT
+            : phase,
         );
-        // $FlowFixMe[invalid-compare]
-      } else if (current !== null && current.memoizedState === null) {
-        // Was previously mounted as visible but is now hidden.
+      } else if (current.memoizedState === null) {
+        // It was visible and is hidden now.
         trackEnterViewTransitions(current);
-        // Normally we would only mark something as triggering a mutation if there was
-        // actually a HostInstance below here. If this tree didn't contain a HostInstances
-        // we shouldn't trigger a mutation even though a virtual component was hidden.
         trackHostMutation();
       }
       break;
-    }
-    case ViewTransitionComponent:
-      const prevMutationContext = pushMutationContext();
-      const viewTransitionState: ViewTransitionState = finishedWork.stateNode;
-      // TODO: If this was already cloned by a previous pass we can reuse those clones.
-      viewTransitionState.clones = null;
-      let nextPhase: VisitPhase;
-      if (visitPhase === CLONE_EXIT) {
-        // This was an Enter of a ViewTransition. We now move onto unhiding the inner
-        // HostComponents and finding inner pairs.
-        nextPhase = CLONE_UNHIDE;
-        // TODO: Mark the name and find a pair.
-      } else {
-        nextPhase = visitPhase;
-      }
-      recursivelyInsertClones(
+    case ViewTransitionComponent: {
+      const prevMutation = pushMutationContext();
+      const state: ViewTransitionState = finishedWork.stateNode;
+      state.clones = null;
+      insertChildClones(
         finishedWork,
-        hostParentClone,
-        viewTransitionState,
-        nextPhase,
+        parentClone,
+        state,
+        phase === CLONE_EXIT ? CLONE_UNHIDE : phase,
       );
       if (viewTransitionMutationContext) {
-        // Track that this boundary had a mutation and therefore needs to animate
-        // whether it resized or not.
+        // A mutation inside the boundary animates it, whether or not it resized.
         finishedWork.flags |= Update;
       }
-      // After we've collected the cloned instances, we can apply exit or share transitions
-      // to them.
-      if (visitPhase === CLONE_EXIT) {
-        applyExitViewTransition(finishedWork);
-      } else if (
-        visitPhase === CLONE_APPEARING_PAIR ||
-        visitPhase === CLONE_UNHIDE
-      ) {
-        applyAppearingPairViewTransition(finishedWork);
-      } else if (visitPhase === CLONE_UPDATE) {
-        applyUpdateViewTransition(current, finishedWork);
-      }
-      popMutationContext(prevMutationContext);
-      break;
-    default: {
-      recursivelyInsertClones(
-        finishedWork,
-        hostParentClone,
-        parentViewTransition,
-        visitPhase,
-      );
+      applyViewTransitionForPhase(finishedWork, phase, current.memoizedProps);
+      popMutationContext(prevMutation);
       break;
     }
+    default:
+      insertChildClones(finishedWork, parentClone, boundary, phase);
   }
 }
 
-// Clone View Transition boundaries that have any mutations or might have had their
-// layout affected by child insertions.
+// Renders the finished tree into a clone of the root's container.
 export function insertDestinationClones(
   root: FiberRoot,
   finishedWork: Fiber,
 ): void {
-  // We'll either not transition the root, or we'll transition the clone. Regardless
-  // we cancel the root view transition name.
-  const needsClone = detectMutationOrInsertClones(finishedWork);
-  if (needsClone) {
-    // Clone the whole root
-    const rootClone = cloneRootViewTransitionContainer(root.containerInfo);
-    root.gestureClone = rootClone;
-    recursivelyInsertClones(finishedWork, rootClone, null, CLONE_UPDATE);
-  } else {
-    root.gestureClone = null;
-    cancelRootViewTransitionName(root.containerInfo);
-  }
+  // TODO: skip the clone when nothing mutates.
+  const rootClone = cloneRootViewTransitionContainer(root.containerInfo);
+  root.gestureClone = rootClone;
+  insertChildClones(finishedWork, rootClone, null, CLONE_UPDATE);
 }
 
-function measureExitViewTransitions(placement: Fiber): void {
-  if (placement.tag === ViewTransitionComponent) {
-    // const state: ViewTransitionState = placement.stateNode;
-    const props: ViewTransitionProps = placement.memoizedProps;
-    const name = props.name;
-    if (name != null && name !== 'auto') {
-      // TODO: Find a pair
-    }
-  } else if ((placement.subtreeFlags & ViewTransitionStatic) !== NoFlags) {
-    // TODO: Check if this is a hidden Offscreen or a Portal.
-    let child = placement.child;
-    while (child !== null) {
-      measureExitViewTransitions(child);
-      child = child.sibling;
-    }
-  } else {
-    // We don't need to find pairs here because we would've already found and
-    // measured the pairs inside the deletion phase.
-  }
-}
-
-function recursivelyRestoreNew(
-  finishedWork: Fiber,
-  nearestMountedAncestor: Fiber,
-): void {
-  // There has to be move a Placement AND an Update flag somewhere below for this
-  // pass to be relevant since we only apply insertion effects for new components here.
+// Unmounts the insertion effects that insertNewFiber mounted for the snapshot.
+function unmountNewInsertionEffects(finishedWork, nearestMountedAncestor) {
+  // Only a new component with an Update has such an effect.
   if (((Placement | Update) & finishedWork.subtreeFlags) !== NoFlags) {
     let child = finishedWork.child;
     while (child !== null) {
-      recursivelyRestoreNew(child, nearestMountedAncestor);
+      unmountNewInsertionEffects(child, nearestMountedAncestor);
       child = child.sibling;
     }
   }
@@ -1088,81 +666,57 @@ function recursivelyRestoreNew(
     case FunctionComponent:
     case ForwardRef:
     case MemoComponent:
-    case SimpleMemoComponent: {
-      const current = finishedWork.alternate;
-      if (current === null && finishedWork.flags & Update) {
-        // Insertion Effects are mounted temporarily during the rendering of the snapshot.
-        // We have now already takes a snapshot of the inserted state so we can now unmount
-        // them to get back into the original state before starting the animation.
+    case SimpleMemoComponent:
+      if (finishedWork.alternate === null && finishedWork.flags & Update) {
         commitHookEffectListUnmount(
           HookInsertion | HookHasEffect,
           finishedWork,
           nearestMountedAncestor,
         );
       }
-      break;
-    }
   }
 }
 
-function recursivelyApplyViewTransitions(parentFiber: Fiber) {
+// TODO: the exits of an inserted or reappearing tree are not measured yet.
+function applyChildViewTransitions(parentFiber) {
   const deletions = parentFiber.deletions;
   if (deletions !== null) {
     for (let i = 0; i < deletions.length; i++) {
-      const childToDelete = deletions[i];
-      commitEnterViewTransitions(childToDelete, true);
+      commitEnterViewTransitions(deletions[i], true);
     }
   }
 
-  if (
-    parentFiber.alternate === null ||
-    (parentFiber.subtreeFlags & MutationMask) !== NoFlags
-  ) {
-    // If we have mutations or if this is a newly inserted tree, clone as we go.
+  if (hasMutations(parentFiber)) {
     let child = parentFiber.child;
     while (child !== null) {
       const current = child.alternate;
       if (current === null) {
-        measureExitViewTransitions(child);
-        recursivelyRestoreNew(child, parentFiber);
+        unmountNewInsertionEffects(child, parentFiber);
       } else {
         applyViewTransitionsOnFiber(child, current);
       }
       child = child.sibling;
     }
   } else {
-    // Nothing has changed in this subtree, but the parent may have still affected
-    // its size and position. We need to measure the old and new state to see if
-    // we should animate its size and position.
+    // Unchanged below, but the parent may have moved or resized it: measure old and new.
     measureNestedViewTransitions(parentFiber, true);
   }
 }
 
-function applyViewTransitionsOnFiber(finishedWork: Fiber, current: Fiber) {
-  // The effect flag should be checked *after* we refine the type of fiber,
-  // because the fiber tag is more specific. An exception is any flag related
-  // to reconciliation, because those can be set on all fiber types.
+function applyViewTransitionsOnFiber(finishedWork, current) {
   switch (finishedWork.tag) {
-    case HostPortal: {
-      // TODO: Consider what should happen to Portals. For now we exclude them.
+    case HostPortal:
       break;
-    }
     case OffscreenComponent: {
-      const newState: OffscreenState | null = finishedWork.memoizedState;
-      const isHidden = newState !== null;
       const wasHidden = current.memoizedState !== null;
-      if (!isHidden) {
-        if (wasHidden) {
-          measureExitViewTransitions(finishedWork);
-          recursivelyRestoreNew(finishedWork, finishedWork);
-        } else {
-          recursivelyApplyViewTransitions(finishedWork);
-        }
-      } else {
+      if (finishedWork.memoizedState !== null) {
         if (!wasHidden) {
-          // Was previously mounted as visible but is now hidden.
           commitEnterViewTransitions(current, true);
         }
+      } else if (wasHidden) {
+        unmountNewInsertionEffects(finishedWork, finishedWork);
+      } else {
+        applyChildViewTransitions(finishedWork);
       }
       break;
     }
@@ -1170,75 +724,56 @@ function applyViewTransitionsOnFiber(finishedWork: Fiber, current: Fiber) {
       const prevContextChanged = viewTransitionContextChanged;
       const prevCancelableChildren = pushViewTransitionCancelableScope();
       viewTransitionContextChanged = false;
-      recursivelyApplyViewTransitions(finishedWork);
+      applyChildViewTransitions(finishedWork);
 
       if (viewTransitionContextChanged) {
         finishedWork.flags |= Update;
       }
-
       const inViewport = measureUpdateViewTransition(
         current,
         finishedWork,
         true,
       );
-
       if ((finishedWork.flags & Update) === NoFlags || !inViewport) {
-        // If this boundary didn't update, then we may be able to cancel its children.
-        // We bubble them up to the parent set to be determined later if we can cancel.
-        // Similarly, if old and new state was outside the viewport, we can skip it
-        // even if it did update.
-        if (prevCancelableChildren === null) {
-          // Bubbling up this whole set to the parent.
-        } else {
-          // Merge with parent set.
-          // $FlowFixMe[method-unbinding]
+        // Not updated, or outside the viewport before and after: its children may be canceled,
+        // which is decided further up. They join the parent's set, or go up as they are.
+        if (prevCancelableChildren !== null) {
           prevCancelableChildren.push.apply(
             prevCancelableChildren,
             viewTransitionCancelableChildren,
           );
           popViewTransitionCancelableScope(prevCancelableChildren);
         }
-        // TODO: If this doesn't end up canceled, because a parent animates,
-        // then we should probably issue an event since this instance is part of it.
       } else {
         const props: ViewTransitionProps = finishedWork.memoizedProps;
         scheduleGestureTransitionEvent(finishedWork, props.onGestureUpdate);
-        // If this boundary did update, we cannot cancel its children so those are dropped.
+        // The boundary updated, so its children cannot be canceled: their set is dropped.
         popViewTransitionCancelableScope(prevCancelableChildren);
       }
 
-      if ((finishedWork.flags & AffectedParentLayout) !== NoFlags) {
-        // This boundary changed size in a way that may have caused its parent to
-        // relayout. We need to bubble this information up to the parent.
-        viewTransitionContextChanged = true;
-      } else {
-        // Otherwise, we restore it to whatever the parent had found so far.
-        viewTransitionContextChanged = prevContextChanged;
-      }
+      viewTransitionContextChanged =
+        (finishedWork.flags & AffectedParentLayout) !== NoFlags ||
+        prevContextChanged;
 
-      const viewTransitionState: ViewTransitionState = finishedWork.stateNode;
-      viewTransitionState.clones = null; // Reset
+      const state: ViewTransitionState = finishedWork.stateNode;
+      state.clones = null;
       break;
     }
-    default: {
-      recursivelyApplyViewTransitions(finishedWork);
-      break;
-    }
+    default:
+      applyChildViewTransitions(finishedWork);
   }
 }
 
-// Revert insertions and apply view transition names to the "new" (current) state.
+// Names the boundaries of the mounted ("new") tree, then removes the clone.
 export function applyDepartureTransitions(
   root: FiberRoot,
   finishedWork: Fiber,
 ): void {
-  // First measure and apply view-transition-names to the "new" states.
   viewTransitionContextChanged = false;
   pushViewTransitionCancelableScope();
 
-  recursivelyApplyViewTransitions(finishedWork);
+  applyChildViewTransitions(finishedWork);
 
-  // Then remove the clones.
   const rootClone = root.gestureClone;
   if (rootClone !== null) {
     root.gestureClone = null;
@@ -1246,96 +781,72 @@ export function applyDepartureTransitions(
   }
 
   if (!viewTransitionContextChanged) {
-    // If we didn't leak any resizing out to the root, we don't have to transition
-    // the root itself. This means that we can now safely cancel any cancellations
-    // that bubbled all the way up.
-    const cancelableChildren = viewTransitionCancelableChildren;
+    // No resize got out to the root: it does not transition, and what is left to cancel is
+    // canceled. The set holds three entries for each child.
+    const cancelableChildren: any = viewTransitionCancelableChildren;
     if (cancelableChildren !== null) {
       for (let i = 0; i < cancelableChildren.length; i += 3) {
         cancelViewTransitionName(
-          cancelableChildren[i] as any as Instance,
-          cancelableChildren[i + 1] as any as string,
-          cancelableChildren[i + 2] as any as Props,
+          cancelableChildren[i],
+          cancelableChildren[i + 1],
+          cancelableChildren[i + 2],
         );
       }
     }
-    // We also cancel the root itself. First we restore the name to the documentElement
-    // and then we cancel it.
+    // The root's name goes back onto the documentElement before it is canceled.
     restoreRootViewTransitionName(root.containerInfo);
     cancelRootViewTransitionName(root.containerInfo);
   }
   popViewTransitionCancelableScope(null);
 }
 
-function recursivelyRestoreViewTransitions(parentFiber: Fiber) {
+function restoreChildViewTransitions(parentFiber) {
   const deletions = parentFiber.deletions;
   if (deletions !== null) {
     for (let i = 0; i < deletions.length; i++) {
-      const childToDelete = deletions[i];
-      restoreEnterOrExitViewTransitions(childToDelete);
+      restoreEnterOrExitViewTransitions(deletions[i]);
     }
   }
 
-  if (
-    parentFiber.alternate === null ||
-    (parentFiber.subtreeFlags & MutationMask) !== NoFlags
-  ) {
-    // If we have mutations or if this is a newly inserted tree, clone as we go.
+  if (hasMutations(parentFiber)) {
     let child = parentFiber.child;
     while (child !== null) {
       restoreViewTransitionsOnFiber(child);
       child = child.sibling;
     }
   } else {
-    // Nothing has changed in this subtree, but the parent may have still affected
-    // its size and position. We need to measure the old and new state to see if
-    // we should animate its size and position.
     restoreNestedViewTransitions(parentFiber);
   }
 }
 
-function restoreViewTransitionsOnFiber(finishedWork: Fiber) {
+function restoreViewTransitionsOnFiber(finishedWork) {
   const current = finishedWork.alternate;
   if (current === null) {
     restoreEnterOrExitViewTransitions(finishedWork);
     return;
   }
-
-  const flags = finishedWork.flags;
-  // The effect flag should be checked *after* we refine the type of fiber,
-  // because the fiber tag is more specific. An exception is any flag related
-  // to reconciliation, because those can be set on all fiber types.
   switch (finishedWork.tag) {
-    case HostPortal: {
-      // TODO: Consider what should happen to Portals. For now we exclude them.
+    case HostPortal:
       break;
-    }
-    case OffscreenComponent: {
-      if (flags & Visibility) {
-        const newState: OffscreenState | null = finishedWork.memoizedState;
-        const isHidden = newState !== null;
-        if (!isHidden) {
+    case OffscreenComponent:
+      if (finishedWork.flags & Visibility) {
+        if (finishedWork.memoizedState === null) {
           restoreEnterOrExitViewTransitions(finishedWork);
-          // $FlowFixMe[invalid-compare]
-        } else if (current !== null && current.memoizedState === null) {
-          // Was previously mounted as visible but is now hidden.
+        } else if (current.memoizedState === null) {
           restoreEnterOrExitViewTransitions(current);
         }
       }
       break;
-    }
     case ViewTransitionComponent:
       restoreUpdateViewTransitionForGesture(current, finishedWork);
-      recursivelyRestoreViewTransitions(finishedWork);
+      restoreChildViewTransitions(finishedWork);
       break;
-    default: {
-      recursivelyRestoreViewTransitions(finishedWork);
-      break;
-    }
+    default:
+      restoreChildViewTransitions(finishedWork);
   }
 }
 
-// Revert transition names and start/adjust animations on the started View Transition.
+// Takes the transition names off again, once the View Transition has started.
 export function startGestureAnimations(
   root: FiberRoot,
   finishedWork: Fiber,

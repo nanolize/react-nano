@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support persistence
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support persistence. ' +
@@ -18,12 +16,11 @@ function shim(...args: any): empty {
   );
 }
 
-// Persistence (when unsupported)
 export const supportsPersistence: boolean = false;
-export const cloneInstance = shim;
-export const createContainerChildSet = shim;
-export const appendChildToContainerChildSet = shim;
-export const finalizeContainerChildren = shim;
-export const replaceContainerChildren = shim;
-export const cloneHiddenInstance = shim;
-export const cloneHiddenTextInstance = shim;
+export const cloneInstance = shim,
+  createContainerChildSet = shim,
+  appendChildToContainerChildSet = shim,
+  finalizeContainerChildren = shim,
+  replaceContainerChildren = shim,
+  cloneHiddenInstance = shim,
+  cloneHiddenTextInstance = shim;

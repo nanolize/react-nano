@@ -7,11 +7,7 @@
  * @flow
  */
 
-import type {
-  Thenable,
-  FulfilledThenable,
-  RejectedThenable,
-} from 'shared/ReactTypes';
+import type {Thenable} from 'shared/ReactTypes';
 import type {Lane} from './ReactFiberLane';
 import type {Transition} from 'react/src/ReactStartTransition';
 
@@ -34,164 +30,123 @@ import {clearEntangledAsyncTransitionTypes} from './ReactFiberTransitionTypes';
 import noop from 'shared/noop';
 import reportGlobalError from 'shared/reportGlobalError';
 
-// If there are multiple, concurrent async actions, they are entangled. All
-// transition updates that occur while the async action is still in progress
-// are treated as part of the action.
-//
-// The ideal behavior would be to treat each async function as an independent
-// action. However, without a mechanism like AsyncContext, we can't tell which
-// action an update corresponds to. So instead, we entangle them all into one.
+// Async actions that overlap form one entangled scope, and every transition update made
+// while it is open belongs to it: nothing tells which action an update comes from.
 
-// The listeners to notify once the entangled scope completes.
-let currentEntangledListeners: Array<() => mixed> | null = null;
-// The number of pending async actions in the entangled scope.
-let currentEntangledPendingCount: number = 0;
-// The transition lane shared by all updates in the entangled scope.
-let currentEntangledLane: Lane = NoLane;
-// A thenable that resolves when the entangled scope completes. It does not
-// resolve to a particular value because it's only used for suspending the UI
-// until the async action scope has completed.
-let currentEntangledActionThenable: Thenable<void> | null = null;
+// Non-null while a scope is open; called when it completes.
+let entangledListeners: Array<() => mixed> | null = null;
+let entangledPendingCount: number = 0;
+// The transition lane of every update in the scope.
+let entangledLane: Lane = NoLane;
+// Resolves, without a value, when the scope completes: the UI suspends on it.
+let entangledThenable: Thenable<void> | null = null;
 
-// Track the default indicator for every root. undefined means we haven't
-// had any roots registered yet. null means there's more than one callback.
-// If there's more than one callback we bailout to not supporting isomorphic
-// default indicators.
-let isomorphicDefaultTransitionIndicator:
-  | void
-  | null
-  | (() => void | (() => void)) = undefined;
-// The clean up function for the currently running indicator.
-let pendingIsomorphicIndicator: null | (() => void) = null;
-// The number of roots that have pending Transitions that depend on the
-// started isomorphic indicator.
+// The default indicator when all roots share one: undefined before the first root
+// registers, null once two roots registered different ones.
+let isomorphicIndicator: void | null | (() => void | (() => void)) = undefined;
+let pendingIndicatorCleanup: null | (() => void) = null;
+// Roots with pending transitions that rely on the indicator that is running.
 let pendingEntangledRoots: number = 0;
 let needsIsomorphicIndicator: boolean = false;
+
+function callListeners<T>(listeners: Array<(T) => mixed>, value: T) {
+  for (let i = 0; i < listeners.length; i++) {
+    const listener = listeners[i];
+    listener(value);
+  }
+}
 
 export function entangleAsyncAction<S>(
   transition: Transition,
   thenable: Thenable<S>,
 ): Thenable<S> {
-  // `thenable` is the return value of the async action scope function. Create
-  // a combined thenable that resolves once every entangled scope function
-  // has finished.
-  if (currentEntangledListeners === null) {
-    // There's no outer async action scope. Create a new one.
-    const entangledListeners = (currentEntangledListeners = []);
-    currentEntangledPendingCount = 0;
-    currentEntangledLane = requestTransitionLane(transition);
-    const entangledThenable: Thenable<void> = {
+  if (entangledListeners === null) {
+    const listeners = (entangledListeners = []);
+    entangledPendingCount = 0;
+    entangledLane = requestTransitionLane(transition);
+    entangledThenable = {
       status: 'pending',
       value: undefined,
-      then(resolve: void => mixed) {
-        entangledListeners.push(resolve);
+      then(resolve: () => mixed) {
+        listeners.push(resolve);
       },
     };
-    currentEntangledActionThenable = entangledThenable;
     if (enableDefaultTransitionIndicator) {
       needsIsomorphicIndicator = true;
-      // We'll check if we need a default indicator in a microtask. Ensure
-      // we have this scheduled even if no root is scheduled.
+      // The indicator is decided in a microtask, which has to exist also when no root is scheduled.
       ensureScheduleIsScheduled();
     }
   }
-  currentEntangledPendingCount++;
-  thenable.then(pingEngtangledActionScope, pingEngtangledActionScope);
+  entangledPendingCount++;
+  thenable.then(onActionSettled, onActionSettled);
   return thenable;
 }
 
-function pingEngtangledActionScope() {
-  if (--currentEntangledPendingCount === 0) {
-    if (enableProfilerTimer && enableComponentPerformanceTrack) {
-      if (!hasScheduledTransitionWork()) {
-        // If we have received no updates since we started the entangled Actions
-        // that means it didn't lead to a Transition being rendered. We need to
-        // clear the timer so that if we start another entangled sequence we use
-        // the next start timer instead of appearing like we were blocked the
-        // whole time. We currently don't log a track for Actions that don't
-        // render a Transition.
-        clearAsyncTransitionTimer();
-      }
+function onActionSettled() {
+  if (--entangledPendingCount !== 0) {
+    return;
+  }
+  if (
+    enableProfilerTimer &&
+    enableComponentPerformanceTrack &&
+    !hasScheduledTransitionWork()
+  ) {
+    // No transition was rendered: the next scope starts its own timer.
+    clearAsyncTransitionTimer();
+  }
+  clearEntangledAsyncTransitionTypes();
+  if (pendingEntangledRoots === 0) {
+    stopIsomorphicDefaultIndicator();
+  }
+  const listeners = entangledListeners;
+  if (listeners !== null) {
+    if (entangledThenable !== null) {
+      (entangledThenable as any).status = 'fulfilled';
     }
-    clearEntangledAsyncTransitionTypes();
-    if (pendingEntangledRoots === 0) {
-      stopIsomorphicDefaultIndicator();
-    }
-    if (currentEntangledListeners !== null) {
-      // All the actions have finished. Close the entangled async action scope
-      // and notify all the listeners.
-      if (currentEntangledActionThenable !== null) {
-        const fulfilledThenable: FulfilledThenable<void> =
-          currentEntangledActionThenable as any;
-        fulfilledThenable.status = 'fulfilled';
-      }
-      const listeners = currentEntangledListeners;
-      currentEntangledListeners = null;
-      currentEntangledLane = NoLane;
-      currentEntangledActionThenable = null;
-      needsIsomorphicIndicator = false;
-      for (let i = 0; i < listeners.length; i++) {
-        const listener = listeners[i];
-        listener();
-      }
-    }
+    entangledListeners = null;
+    entangledLane = NoLane;
+    entangledThenable = null;
+    needsIsomorphicIndicator = false;
+    callListeners(listeners, undefined);
   }
 }
 
+// Promise.resolve(thenable).then(() => result) without Promise. Only React consumes the
+// result: it gives one listener for both outcomes and reads a rejection off `reason`.
 export function chainThenableValue<T>(
   thenable: Thenable<T>,
   result: T,
 ): Thenable<T> {
-  // Equivalent to: Promise.resolve(thenable).then(() => result), except we can
-  // cheat a bit since we know that that this thenable is only ever consumed
-  // by React.
-  //
-  // We don't technically require promise support on the client yet, hence this
-  // extra code.
   const listeners = [];
-  const thenableWithOverride: Thenable<T> = {
+  const chained: any = {
     status: 'pending',
     value: null,
     reason: null,
-    then(resolve: T => mixed) {
+    then(resolve: (T) => mixed) {
       listeners.push(resolve);
     },
   };
   thenable.then(
-    (value: T) => {
-      const fulfilledThenable: FulfilledThenable<T> =
-        thenableWithOverride as any;
-      fulfilledThenable.status = 'fulfilled';
-      fulfilledThenable.value = result;
-      for (let i = 0; i < listeners.length; i++) {
-        const listener = listeners[i];
-        listener(result);
-      }
+    () => {
+      chained.status = 'fulfilled';
+      chained.value = result;
+      callListeners(listeners, result);
     },
     error => {
-      const rejectedThenable: RejectedThenable<T> = thenableWithOverride as any;
-      rejectedThenable.status = 'rejected';
-      rejectedThenable.reason = error;
-      for (let i = 0; i < listeners.length; i++) {
-        const listener = listeners[i];
-        // This is a perf hack where we call the `onFulfill` ping function
-        // instead of `onReject`, because we know that React is the only
-        // consumer of these promises, and it passes the same listener to both.
-        // We also know that it will read the error directly off the
-        // `.reason` field.
-        listener(undefined as any);
-      }
+      chained.status = 'rejected';
+      chained.reason = error;
+      callListeners(listeners, undefined);
     },
   );
-  return thenableWithOverride;
+  return chained;
 }
 
 export function peekEntangledActionLane(): Lane {
-  return currentEntangledLane;
+  return entangledLane;
 }
 
 export function peekEntangledActionThenable(): Thenable<void> | null {
-  return currentEntangledActionThenable;
+  return entangledThenable;
 }
 
 export function registerDefaultIndicator(
@@ -200,45 +155,34 @@ export function registerDefaultIndicator(
   if (!enableDefaultTransitionIndicator) {
     return;
   }
-  if (isomorphicDefaultTransitionIndicator === undefined) {
-    isomorphicDefaultTransitionIndicator = onDefaultTransitionIndicator;
-  } else if (
-    isomorphicDefaultTransitionIndicator !== onDefaultTransitionIndicator
-  ) {
-    isomorphicDefaultTransitionIndicator = null;
-    // Stop any on-going indicator since it's now ambiguous.
+  if (isomorphicIndicator === undefined) {
+    isomorphicIndicator = onDefaultTransitionIndicator;
+  } else if (isomorphicIndicator !== onDefaultTransitionIndicator) {
+    isomorphicIndicator = null;
     stopIsomorphicDefaultIndicator();
   }
 }
 
 export function startIsomorphicDefaultIndicatorIfNeeded() {
-  if (!enableDefaultTransitionIndicator) {
-    return;
-  }
-  if (!needsIsomorphicIndicator) {
-    return;
-  }
   if (
-    isomorphicDefaultTransitionIndicator != null &&
-    pendingIsomorphicIndicator === null
+    enableDefaultTransitionIndicator &&
+    needsIsomorphicIndicator &&
+    isomorphicIndicator != null &&
+    pendingIndicatorCleanup === null
   ) {
     try {
-      pendingIsomorphicIndicator =
-        isomorphicDefaultTransitionIndicator() || noop;
+      pendingIndicatorCleanup = isomorphicIndicator() || noop;
     } catch (x) {
-      pendingIsomorphicIndicator = noop;
+      pendingIndicatorCleanup = noop;
       reportGlobalError(x);
     }
   }
 }
 
 function stopIsomorphicDefaultIndicator() {
-  if (!enableDefaultTransitionIndicator) {
-    return;
-  }
-  if (pendingIsomorphicIndicator !== null) {
-    const cleanup = pendingIsomorphicIndicator;
-    pendingIsomorphicIndicator = null;
+  const cleanup = pendingIndicatorCleanup;
+  if (enableDefaultTransitionIndicator && cleanup !== null) {
+    pendingIndicatorCleanup = null;
     cleanup();
   }
 }
@@ -250,7 +194,7 @@ function releaseIsomorphicIndicator() {
 }
 
 export function hasOngoingIsomorphicIndicator(): boolean {
-  return pendingIsomorphicIndicator !== null;
+  return pendingIndicatorCleanup !== null;
 }
 
 export function retainIsomorphicIndicator(): () => void {

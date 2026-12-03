@@ -11,49 +11,31 @@ import type {Fiber, FiberRoot} from './ReactInternalTypes';
 import type {CapturedValue} from './ReactCapturedValue';
 
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
-
 import {ClassComponent} from './ReactWorkTags';
-
 import reportGlobalError from 'shared/reportGlobalError';
-
 import ReactSharedInternals from 'shared/ReactSharedInternals';
-
 import {bindToConsole} from './ReactFiberConfig';
 
-// Side-channel since I'm not sure we want to make this part of the public API
-let componentName: null | string = null;
-let errorBoundaryName: null | string = null;
+// DEV: names of the throwing component and of its boundary, handed to the default handlers
+// beside their public arguments.
+let thrownIn: null | string = null;
+let caughtBy: null | string = null;
 
 export function defaultOnUncaughtError(
   error: mixed,
   errorInfo: {+componentStack?: ?string},
 ): void {
-  // Overriding this can silence these warnings e.g. for tests.
-  // See https://github.com/react/react/pull/13384
-
-  // For uncaught root errors we report them as uncaught to the browser's
-  // onerror callback. This won't have component stacks and the error addendum.
-  // So we add those into a separate console.warn.
   reportGlobalError(error);
   if (__DEV__) {
-    const componentNameMessage = componentName
-      ? `An error occurred in the <${componentName}> component.`
-      : 'An error occurred in one of your React components.';
-
-    const errorBoundaryMessage =
+    // The component stack is appended by the console.error/warn wrapper.
+    console.warn(
+      '%s\n\n%s\n',
+      thrownIn
+        ? `An error occurred in the <${thrownIn}> component.`
+        : 'An error occurred in one of your React components.',
       'Consider adding an error boundary to your tree to customize error handling behavior.\n' +
-      'Visit https://react.dev/link/error-boundaries to learn more about error boundaries.';
-
-    try {
-      console.warn(
-        '%s\n\n%s\n',
-        componentNameMessage,
-        errorBoundaryMessage,
-        // We let our console.error wrapper add the component stack to the end.
-      );
-    } finally {
-      // ignore
-    }
+        'Visit https://react.dev/link/error-boundaries to learn more about error boundaries.',
+    );
   }
 }
 
@@ -64,59 +46,36 @@ export function defaultOnCaughtError(
     +errorBoundary?: ?component(...props: any),
   },
 ): void {
-  // Overriding this can silence these warnings e.g. for tests.
-  // See https://github.com/react/react/pull/13384
-
-  // Caught by error boundary
-  if (__DEV__) {
-    const componentNameMessage = componentName
-      ? `The above error occurred in the <${componentName}> component.`
-      : 'The above error occurred in one of your React components.';
-
-    // In development, we provide our own message which includes the component stack
-    // in addition to the error.
-    const recreateMessage =
-      `React will try to recreate this component tree from scratch ` +
-      `using the error boundary you provided, ${
-        errorBoundaryName || 'Anonymous'
-      }.`;
-
-    try {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        typeof error.environmentName === 'string'
-      ) {
-        // This was a Server error. We print the environment name in a badge just like we do with
-        // replays of console logs to indicate that the source of this throw as actually the Server.
-        bindToConsole(
-          'error',
-          [
-            '%o\n\n%s\n\n%s\n',
-            error,
-            componentNameMessage,
-            recreateMessage,
-            // We let DevTools or console.createTask add the component stack to the end.
-          ],
-          error.environmentName,
-        )();
-      } else {
-        console.error(
-          '%o\n\n%s\n\n%s\n',
-          error,
-          componentNameMessage,
-          recreateMessage,
-          // We let our DevTools or console.createTask add the component stack to the end.
-        );
-      }
-    } finally {
-      // ignore
-    }
+  if (!__DEV__) {
+    // Bracket access keeps the build from routing this through the console wrapper.
+    console['error'](error);
+    return;
+  }
+  const thrownInMessage = thrownIn
+    ? `The above error occurred in the <${thrownIn}> component.`
+    : 'The above error occurred in one of your React components.';
+  const recreateMessage =
+    `React will try to recreate this component tree from scratch ` +
+    `using the error boundary you provided, ${caughtBy || 'Anonymous'}.`;
+  // The component stack is appended by DevTools or console.createTask.
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    typeof error.environmentName === 'string'
+  ) {
+    // An error of a Server environment is logged with that environment's badge.
+    bindToConsole(
+      'error',
+      ['%o\n\n%s\n\n%s\n', error, thrownInMessage, recreateMessage],
+      error.environmentName,
+    )();
   } else {
-    // In production, we print the error directly.
-    // This will include the message, the JS stack, and anything the browser wants to show.
-    // We pass the error object instead of custom message so that the browser displays the error natively.
-    console['error'](error); // Don't transform to our wrapper, however, React DevTools can still add a stack.
+    console.error(
+      '%o\n\n%s\n\n%s\n',
+      error,
+      thrownInMessage,
+      recreateMessage,
+    );
   }
 }
 
@@ -127,36 +86,35 @@ export function defaultOnRecoverableError(
   reportGlobalError(error);
 }
 
+// The loggers must never throw into React: what a handler throws is rethrown in a later task.
+function rethrowLater(error: mixed): void {
+  setTimeout(() => {
+    throw error;
+  });
+}
+
+function nameOfSource(errorInfo: CapturedValue<mixed>): null | string {
+  return errorInfo.source ? getComponentNameFromFiber(errorInfo.source) : null;
+}
+
 export function logUncaughtError(
   root: FiberRoot,
   errorInfo: CapturedValue<mixed>,
 ): void {
   try {
     if (__DEV__) {
-      componentName = errorInfo.source
-        ? getComponentNameFromFiber(errorInfo.source)
-        : null;
-      errorBoundaryName = null;
+      thrownIn = nameOfSource(errorInfo);
+      caughtBy = null;
+      if (ReactSharedInternals.actQueue !== null) {
+        // Inside act, the error is rethrown to the test instead.
+        ReactSharedInternals.thrownErrors.push(errorInfo.value);
+        return;
+      }
     }
-    const error = errorInfo.value as any;
-    if (__DEV__ && ReactSharedInternals.actQueue !== null) {
-      // For uncaught errors inside act, we track them on the act and then
-      // rethrow them into the test.
-      ReactSharedInternals.thrownErrors.push(error);
-      return;
-    }
-    const onUncaughtError = root.onUncaughtError;
-    onUncaughtError(error, {
-      componentStack: errorInfo.stack,
-    });
-  } catch (e) {
-    // This method must not throw, or React internal state will get messed up.
-    // If console.error is overridden, or logCapturedError() shows a dialog that throws,
-    // we want to report this error outside of the normal stack as a last resort.
-    // https://github.com/react/react/issues/13188
-    setTimeout(() => {
-      throw e;
-    });
+    const report = root.onUncaughtError;
+    report(errorInfo.value as any, {componentStack: errorInfo.stack});
+  } catch (handlerError) {
+    rethrowLater(handlerError);
   }
 }
 
@@ -167,27 +125,16 @@ export function logCaughtError(
 ): void {
   try {
     if (__DEV__) {
-      componentName = errorInfo.source
-        ? getComponentNameFromFiber(errorInfo.source)
-        : null;
-      errorBoundaryName = getComponentNameFromFiber(boundary);
+      thrownIn = nameOfSource(errorInfo);
+      caughtBy = getComponentNameFromFiber(boundary);
     }
-    const error = errorInfo.value as any;
-    const onCaughtError = root.onCaughtError;
-    onCaughtError(error, {
+    const report = root.onCaughtError;
+    report(errorInfo.value as any, {
       componentStack: errorInfo.stack,
       errorBoundary:
-        boundary.tag === ClassComponent
-          ? boundary.stateNode // This should always be the case as long as we only have class boundaries
-          : null,
+        boundary.tag === ClassComponent ? boundary.stateNode : null,
     });
-  } catch (e) {
-    // This method must not throw, or React internal state will get messed up.
-    // If console.error is overridden, or logCapturedError() shows a dialog that throws,
-    // we want to report this error outside of the normal stack as a last resort.
-    // https://github.com/react/react/issues/13188
-    setTimeout(() => {
-      throw e;
-    });
+  } catch (handlerError) {
+    rethrowLater(handlerError);
   }
 }

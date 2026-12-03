@@ -11,60 +11,57 @@ import type {Fiber} from './ReactInternalTypes';
 import type {ViewTransitionProps} from 'shared/ReactTypes';
 import {runWithFiberInDEV} from './ReactCurrentFiber';
 
-// Use in DEV to track mounted named ViewTransitions. This is used to warn for
-// duplicate names. This should technically be tracked per Document because you could
-// have two different documents that can have separate namespaces, but to keep things
-// simple we just use a global Map. Technically it should also include any manually
-// assigned view-transition-name outside React too.
-const mountedNamedViewTransitions: Map<string, Fiber> = __DEV__
-  ? new Map()
-  : (null as any);
-const didWarnAboutName: {[string]: boolean} = __DEV__ ? {} : (null as any);
+// DEV only. One map for all documents, so equal names in two documents warn as well.
+const mountedByName: Map<string, Fiber> = __DEV__ ? new Map() : (null as any);
+const warnedNames: Set<string> = __DEV__ ? new Set() : (null as any);
+
+function explicitName(fiber: Fiber): ?string {
+  const name = (fiber.memoizedProps as ViewTransitionProps).name;
+  return name != null && name !== 'auto' ? name : null;
+}
+
+function isSameBoundary(mounted: Fiber, fiber: Fiber): boolean {
+  return mounted === fiber || mounted === fiber.alternate;
+}
 
 export function trackNamedViewTransition(fiber: Fiber): void {
   if (__DEV__) {
-    const name = (fiber.memoizedProps as ViewTransitionProps).name;
-    if (name != null && name !== 'auto') {
-      const existing = mountedNamedViewTransitions.get(name);
-      if (existing !== undefined) {
-        if (existing !== fiber && existing !== fiber.alternate) {
-          if (!didWarnAboutName[name]) {
-            didWarnAboutName[name] = true;
-            const stringifiedName = JSON.stringify(name);
-            runWithFiberInDEV(fiber, () => {
-              console.error(
-                'There are two <ViewTransition name=%s> components with the same name mounted ' +
-                  'at the same time. This is not supported and will cause View Transitions ' +
-                  'to error. Try to use a more unique name e.g. by using a namespace prefix ' +
-                  'and adding the id of an item to the name.',
-                stringifiedName,
-              );
-            });
-            runWithFiberInDEV(existing, () => {
-              console.error(
-                'The existing <ViewTransition name=%s> duplicate has this stack trace.',
-                stringifiedName,
-              );
-            });
-          }
-        }
-      } else {
-        mountedNamedViewTransitions.set(name, fiber);
-      }
+    const name = explicitName(fiber);
+    if (name == null) {
+      return;
+    }
+    const mounted = mountedByName.get(name);
+    if (mounted === undefined) {
+      mountedByName.set(name, fiber);
+    } else if (!isSameBoundary(mounted, fiber) && !warnedNames.has(name)) {
+      warnedNames.add(name);
+      const quoted = JSON.stringify(name);
+      runWithFiberInDEV(fiber, () => {
+        console.error(
+          'There are two <ViewTransition name=%s> components with the same name mounted ' +
+            'at the same time. This is not supported and will cause View Transitions ' +
+            'to error. Try to use a more unique name e.g. by using a namespace prefix ' +
+            'and adding the id of an item to the name.',
+          quoted,
+        );
+      });
+      runWithFiberInDEV(mounted, () => {
+        console.error(
+          'The existing <ViewTransition name=%s> duplicate has this stack trace.',
+          quoted,
+        );
+      });
     }
   }
 }
 
 export function untrackNamedViewTransition(fiber: Fiber): void {
   if (__DEV__) {
-    const name = (fiber.memoizedProps as ViewTransitionProps).name;
-    if (name != null && name !== 'auto') {
-      const existing = mountedNamedViewTransitions.get(name);
-      if (
-        existing !== undefined &&
-        (existing === fiber || existing === fiber.alternate)
-      ) {
-        mountedNamedViewTransitions.delete(name);
+    const name = explicitName(fiber);
+    if (name != null) {
+      const mounted = mountedByName.get(name);
+      if (mounted !== undefined && isSameBoundary(mounted, fiber)) {
+        mountedByName.delete(name);
       }
     }
   }

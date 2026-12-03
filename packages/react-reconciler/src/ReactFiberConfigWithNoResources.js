@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support hydration
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support Resources. ' +
@@ -21,18 +19,17 @@ function shim(...args: any): empty {
 export type HoistableRoot = mixed;
 export type Resource = mixed;
 
-// Resources (when unsupported)
 export const supportsResources: boolean = false;
-export const isHostHoistableType = shim;
-export const getHoistableRoot = shim;
-export const getResource = shim;
-export const acquireResource = shim;
-export const releaseResource = shim;
-export const hydrateHoistable = shim;
-export const mountHoistable = shim;
-export const unmountHoistable = shim;
-export const createHoistableInstance = shim;
-export const prepareToCommitHoistables = shim;
-export const mayResourceSuspendCommit = shim;
-export const preloadResource = shim;
-export const suspendResource = shim;
+export const isHostHoistableType = shim,
+  getHoistableRoot = shim,
+  getResource = shim,
+  acquireResource = shim,
+  releaseResource = shim,
+  hydrateHoistable = shim,
+  mountHoistable = shim,
+  unmountHoistable = shim,
+  createHoistableInstance = shim,
+  prepareToCommitHoistables = shim,
+  mayResourceSuspendCommit = shim,
+  preloadResource = shim,
+  suspendResource = shim;

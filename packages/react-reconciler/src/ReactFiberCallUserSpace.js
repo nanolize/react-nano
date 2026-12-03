@@ -7,223 +7,103 @@
  * @flow
  */
 
-import type {Fiber} from './ReactInternalTypes';
-import type {LazyComponent} from 'react/src/ReactLazy';
-import type {Effect} from './ReactFiberHooks';
-import type {CapturedValue} from './ReactCapturedValue';
-
 import {isRendering, setIsRendering} from './ReactCurrentFiber';
 import {captureCommitPhaseError} from './ReactFiberWorkLoop';
 
-// These indirections exists so we can exclude its stack frame in DEV (and anything below it).
-// TODO: Consider marking the whole bundle instead of these boundaries.
+// Every user-space entry point is a method literally named `react_stack_bottom_frame`:
+// DEV stack traces are cut at the frame of that name. Binding to the holder keeps the
+// name through minification. All exports are null outside DEV.
+const inDEV = holder =>
+  __DEV__ ? holder.react_stack_bottom_frame.bind(holder) : null;
 
-const callComponent = {
-  react_stack_bottom_frame: function <Props, Arg, R>(
-    Component: (p: Props, arg: Arg) => R,
-    props: Props,
-    secondArg: Arg,
-  ): R {
-    const wasRendering = isRendering;
+export const callComponentInDEV = inDEV({
+  react_stack_bottom_frame(Component, props, secondArg) {
+    const before = isRendering;
     setIsRendering(true);
     try {
-      const result = Component(props, secondArg);
-      return result;
+      return Component(props, secondArg);
     } finally {
-      setIsRendering(wasRendering);
+      setIsRendering(before);
     }
   },
-};
+});
 
-export const callComponentInDEV: <Props, Arg, R>(
-  Component: (p: Props, arg: Arg) => R,
-  props: Props,
-  secondArg: Arg,
-) => R = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callComponent.react_stack_bottom_frame.bind(callComponent) as any)
-  : (null as any);
-
-interface ClassInstance<R> {
-  render(): R;
-  componentDidMount(): void;
-  componentDidUpdate(
-    prevProps: Object,
-    prevState: Object,
-    snaphot: Object,
-  ): void;
-  componentDidCatch(error: mixed, errorInfo: {componentStack: string}): void;
-  componentWillUnmount(): void;
-}
-
-const callRender = {
-  react_stack_bottom_frame: function <R>(instance: ClassInstance<R>): R {
-    const wasRendering = isRendering;
+export const callRenderInDEV = inDEV({
+  react_stack_bottom_frame(instance) {
+    const before = isRendering;
     setIsRendering(true);
     try {
-      const result = instance.render();
-      return result;
+      return instance.render();
     } finally {
-      setIsRendering(wasRendering);
+      setIsRendering(before);
     }
   },
-};
+});
 
-export const callRenderInDEV: <R>(instance: ClassInstance<R>) => R => R =
-  __DEV__
-    ? // We use this technique to trick minifiers to preserve the function name.
-      (callRender.react_stack_bottom_frame.bind(callRender) as any)
-    : (null as any);
-
-const callComponentDidMount = {
-  react_stack_bottom_frame: function (
-    finishedWork: Fiber,
-    instance: ClassInstance<any>,
-  ): void {
+export const callComponentDidMountInDEV = inDEV({
+  react_stack_bottom_frame(finishedWork, instance) {
     try {
       instance.componentDidMount();
     } catch (error) {
       captureCommitPhaseError(finishedWork, finishedWork.return, error);
     }
   },
-};
+});
 
-export const callComponentDidMountInDEV: (
-  finishedWork: Fiber,
-  instance: ClassInstance<any>,
-) => void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callComponentDidMount.react_stack_bottom_frame.bind(
-      callComponentDidMount,
-    ) as any)
-  : (null as any);
-
-const callComponentDidUpdate = {
-  react_stack_bottom_frame: function (
-    finishedWork: Fiber,
-    instance: ClassInstance<any>,
-    prevProps: Object,
-    prevState: Object,
-    snapshot: Object,
-  ): void {
+export const callComponentDidUpdateInDEV = inDEV({
+  react_stack_bottom_frame(
+    finishedWork,
+    instance,
+    prevProps,
+    prevState,
+    snapshot,
+  ) {
     try {
       instance.componentDidUpdate(prevProps, prevState, snapshot);
     } catch (error) {
       captureCommitPhaseError(finishedWork, finishedWork.return, error);
     }
   },
-};
+});
 
-export const callComponentDidUpdateInDEV: (
-  finishedWork: Fiber,
-  instance: ClassInstance<any>,
-  prevProps: Object,
-  prevState: Object,
-  snaphot: Object,
-) => void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callComponentDidUpdate.react_stack_bottom_frame.bind(
-      callComponentDidUpdate,
-    ) as any)
-  : (null as any);
-
-const callComponentDidCatch = {
-  react_stack_bottom_frame: function (
-    instance: ClassInstance<any>,
-    errorInfo: CapturedValue<mixed>,
-  ): void {
-    const error = errorInfo.value;
-    const stack = errorInfo.stack;
-    instance.componentDidCatch(error, {
-      componentStack: stack !== null ? stack : '',
+export const callComponentDidCatchInDEV = inDEV({
+  react_stack_bottom_frame(instance, errorInfo) {
+    const {value, stack} = errorInfo;
+    instance.componentDidCatch(value, {
+      componentStack: stack === null ? '' : stack,
     });
   },
-};
+});
 
-export const callComponentDidCatchInDEV: (
-  instance: ClassInstance<any>,
-  errorInfo: CapturedValue<mixed>,
-) => void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callComponentDidCatch.react_stack_bottom_frame.bind(
-      callComponentDidCatch,
-    ) as any)
-  : (null as any);
-
-const callComponentWillUnmount = {
-  react_stack_bottom_frame: function (
-    current: Fiber,
-    nearestMountedAncestor: Fiber | null,
-    instance: ClassInstance<any>,
-  ): void {
+export const callComponentWillUnmountInDEV = inDEV({
+  react_stack_bottom_frame(current, nearestMountedAncestor, instance) {
     try {
       instance.componentWillUnmount();
     } catch (error) {
       captureCommitPhaseError(current, nearestMountedAncestor, error);
     }
   },
-};
+});
 
-export const callComponentWillUnmountInDEV: (
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-  instance: ClassInstance<any>,
-) => void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callComponentWillUnmount.react_stack_bottom_frame.bind(
-      callComponentWillUnmount,
-    ) as any)
-  : (null as any);
-
-const callCreate = {
-  react_stack_bottom_frame: function (
-    effect: Effect,
-  ): (() => void) | {...} | void | null {
-    const create = effect.create;
-    const inst = effect.inst;
-    const destroy = create();
-    inst.destroy = destroy;
-    return destroy;
+export const callCreateInDEV = inDEV({
+  react_stack_bottom_frame(effect) {
+    return (effect.inst.destroy = (0, effect.create)());
   },
-};
+});
 
-export const callCreateInDEV: (effect: Effect) => (() => void) | void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callCreate.react_stack_bottom_frame.bind(callCreate) as any)
-  : (null as any);
-
-const callDestroy = {
-  react_stack_bottom_frame: function (
-    current: Fiber,
-    nearestMountedAncestor: Fiber | null,
-    destroy: () => void,
-  ): void {
+export const callDestroyInDEV = inDEV({
+  react_stack_bottom_frame(current, nearestMountedAncestor, destroy) {
     try {
       destroy();
     } catch (error) {
       captureCommitPhaseError(current, nearestMountedAncestor, error);
     }
   },
-};
+});
 
-export const callDestroyInDEV: (
-  current: Fiber,
-  nearestMountedAncestor: Fiber | null,
-  destroy: (() => void) | (({...}) => void),
-) => void = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callDestroy.react_stack_bottom_frame.bind(callDestroy) as any)
-  : (null as any);
-
-const callLazyInit = {
-  react_stack_bottom_frame: function (lazy: LazyComponent<any, any>): any {
+export const callLazyInitInDEV = inDEV({
+  react_stack_bottom_frame(lazy) {
     const payload = lazy._payload;
-    const init = lazy._init;
-    return init(payload);
+    return (0, lazy._init)(payload);
   },
-};
-
-export const callLazyInitInDEV: (lazy: LazyComponent<any, any>) => any = __DEV__
-  ? // We use this technique to trick minifiers to preserve the function name.
-    (callLazyInit.react_stack_bottom_frame.bind(callLazyInit) as any)
-  : (null as any);
+});

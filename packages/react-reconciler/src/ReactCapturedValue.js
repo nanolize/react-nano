@@ -11,53 +11,38 @@ import type {Fiber} from './ReactInternalTypes';
 
 import {getStackByFiberInDevAndProd} from './ReactFiberComponentStack';
 
-const CapturedStacks: WeakMap<any, CapturedValue<any>> = new WeakMap();
-
 export type CapturedValue<+T> = {
   +value: T,
   source: Fiber | null,
   stack: string | null,
 };
 
+// An object that was thrown keeps the first capture made of it.
+const capturedObjects: WeakMap<any, CapturedValue<any>> = new WeakMap();
+
+// For an error, call this right after it was thrown, so that the stack is the one of the throw.
 export function createCapturedValueAtFiber<T>(
   value: T,
   source: Fiber,
 ): CapturedValue<T> {
-  // If the value is an error, call this function immediately after it is thrown
-  // so the stack is accurate.
-  // $FlowFixMe[invalid-compare]
-  if (typeof value === 'object' && value !== null) {
-    const existing = CapturedStacks.get(value);
-    if (existing !== undefined) {
-      return existing;
+  const isObject = typeof value === 'object' && value !== null;
+  let captured = isObject ? capturedObjects.get(value) : undefined;
+  if (captured === undefined) {
+    captured = {value, source, stack: getStackByFiberInDevAndProd(source)};
+    if (isObject) {
+      capturedObjects.set(value, captured);
     }
-    const captured: CapturedValue<T> = {
-      value,
-      source,
-      stack: getStackByFiberInDevAndProd(source),
-    };
-    CapturedStacks.set(value, captured);
-    return captured;
-  } else {
-    return {
-      value,
-      source,
-      stack: getStackByFiberInDevAndProd(source),
-    };
   }
+  return captured;
 }
 
 export function createCapturedValueFromError(
   value: Error,
   stack: null | string,
 ): CapturedValue<Error> {
-  const captured: CapturedValue<Error> = {
-    value,
-    source: null,
-    stack: stack,
-  };
+  const captured = {value, source: null, stack};
   if (typeof stack === 'string') {
-    CapturedStacks.set(value, captured);
+    capturedObjects.set(value, captured);
   }
   return captured;
 }

@@ -1,19 +1,15 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
+// @flow
+function add(target: EventTarget, eventType: string, listener: any, options: any): any {
+  target.addEventListener(eventType, listener, options);
+  return listener;
+}
 
 export function addEventBubbleListener(
   target: EventTarget,
   eventType: string,
   listener: Function,
 ): Function {
-  target.addEventListener(eventType, listener, false);
-  return listener;
+  return add(target, eventType, listener, false);
 }
 
 export function addEventCaptureListener(
@@ -21,8 +17,7 @@ export function addEventCaptureListener(
   eventType: string,
   listener: Function,
 ): Function {
-  target.addEventListener(eventType, listener, true);
-  return listener;
+  return add(target, eventType, listener, true);
 }
 
 export function addEventCaptureListenerWithPassiveFlag(
@@ -31,11 +26,7 @@ export function addEventCaptureListenerWithPassiveFlag(
   listener: Function,
   passive: boolean,
 ): Function {
-  target.addEventListener(eventType, listener, {
-    capture: true,
-    passive,
-  });
-  return listener;
+  return add(target, eventType, listener, {capture: true, passive});
 }
 
 export function addEventBubbleListenerWithPassiveFlag(
@@ -44,10 +35,7 @@ export function addEventBubbleListenerWithPassiveFlag(
   listener: Function,
   passive: boolean,
 ): Function {
-  target.addEventListener(eventType, listener, {
-    passive,
-  });
-  return listener;
+  return add(target, eventType, listener, {passive});
 }
 
 export function removeEventListener(
@@ -56,5 +44,5 @@ export function removeEventListener(
   listener: Function,
   capture: boolean,
 ): void {
-  target.removeEventListener(eventType, listener, capture);
+  target.removeEventListener(eventType, listener as any, capture);
 }

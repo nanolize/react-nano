@@ -6,20 +6,22 @@
  *
  * @flow
  */
+
 import {requestPostPaintCallback} from './ReactFiberConfig';
 
-let postPaintCallbackScheduled = false;
-let callbacks: Array<any | ((endTime: number) => void)> = [];
+let isScheduled = false;
+let callbacks: Array<(endTime: number) => void> = [];
 
 export function schedulePostPaintCallback(callback: (endTime: number) => void) {
   callbacks.push(callback);
-  if (!postPaintCallbackScheduled) {
-    postPaintCallbackScheduled = true;
+  if (!isScheduled) {
+    isScheduled = true;
     requestPostPaintCallback(endTime => {
+      // Callbacks that are added while these run are called in the same pass.
       for (let i = 0; i < callbacks.length; i++) {
         callbacks[i](endTime);
       }
-      postPaintCallbackScheduled = false;
+      isScheduled = false;
       callbacks = [];
     });
   }

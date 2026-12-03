@@ -1,12 +1,3 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
 import {
   REACT_ELEMENT_TYPE,
   REACT_LEDGER_TOTAL_TYPE,
@@ -18,122 +9,96 @@ import {
   REACT_SUSPENSE_LIST_TYPE,
   REACT_VIEW_TRANSITION_TYPE,
 } from 'shared/ReactSymbols';
-
-import type {LazyComponent} from 'react/src/ReactLazy';
-
 import isArray from 'shared/isArray';
 import getPrototypeOf from 'shared/getPrototypeOf';
-
 import {enableViewTransition} from 'shared/ReactFeatureFlags';
 
-// Used for DEV messages to keep track of which parent rendered some props,
-// in case they error.
-export const jsxPropsParents: WeakMap<any, any> = new WeakMap();
-export const jsxChildrenParents: WeakMap<any, any> = new WeakMap();
+const CLIENT_REFERENCE_TAG = Symbol.for('react.client.reference');
+const ObjectPrototype = Object.prototype;
 
-function isObjectPrototype(object: any): boolean {
+// DEV only: the element type that a props object or a children array was rendered by.
+export const jsxPropsParents = new WeakMap();
+export const jsxChildrenParents = new WeakMap();
+
+// Also true for the Object.prototype of another realm.
+function isObjectPrototype(object) {
   if (!object) {
     return false;
   }
-  const ObjectPrototype = Object.prototype;
   if (object === ObjectPrototype) {
     return true;
   }
-  // It might be an object from a different Realm which is
-  // still just a plain simple object.
-  if (getPrototypeOf(object)) {
-    return false;
-  }
-  const names = Object.getOwnPropertyNames(object);
-  for (let i = 0; i < names.length; i++) {
-    if (!(names[i] in ObjectPrototype)) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    !getPrototypeOf(object) &&
+    Object.getOwnPropertyNames(object).every(name => name in ObjectPrototype)
+  );
 }
 
-export function isGetter(object: any, name: string): boolean {
-  const ObjectPrototype = Object.prototype;
+export function isGetter(object, name) {
   if (object === ObjectPrototype || object === null) {
     return false;
   }
   const descriptor = Object.getOwnPropertyDescriptor(object, name);
-  if (descriptor === undefined) {
-    return isGetter(getPrototypeOf(object), name);
-  }
-  return typeof descriptor.get === 'function';
+  return descriptor === undefined
+    ? isGetter(getPrototypeOf(object), name)
+    : typeof descriptor.get === 'function';
 }
 
-export function isSimpleObject(object: any): boolean {
+export function isSimpleObject(object) {
   if (!isObjectPrototype(getPrototypeOf(object))) {
     return false;
   }
-  const names = Object.getOwnPropertyNames(object);
-  for (let i = 0; i < names.length; i++) {
-    const descriptor = Object.getOwnPropertyDescriptor(object, names[i]);
-    if (!descriptor) {
-      return false;
-    }
-    if (!descriptor.enumerable) {
-      if (
-        (names[i] === 'key' || names[i] === 'ref') &&
-        typeof descriptor.get === 'function'
-      ) {
-        // React adds key and ref getters to props objects to issue warnings.
-        // Those getters will not be transferred to the client, but that's ok,
-        // so we'll special case them.
-        continue;
-      }
-      return false;
-    }
-  }
-  return true;
+  return Object.getOwnPropertyNames(object).every(name => {
+    const descriptor = Object.getOwnPropertyDescriptor(object, name);
+    return (
+      !!descriptor &&
+      (descriptor.enumerable ||
+        // The warning getters React puts on props for key and ref are not serialized.
+        ((name === 'key' || name === 'ref') && typeof descriptor.get === 'function'))
+    );
+  });
 }
 
-export function objectName(object: mixed): string {
-  // $FlowFixMe[method-unbinding]
-  const name = Object.prototype.toString.call(object);
-  // Extract 'Object' from '[object Object]':
-  return name.slice(8, name.length - 1);
+export function objectName(object) {
+  return ObjectPrototype.toString.call(object).slice(8, -1);
 }
 
-function describeKeyForErrorMessage(key: string): string {
+function describeKeyForErrorMessage(key) {
   const encodedKey = JSON.stringify(key);
   return '"' + key + '"' === encodedKey ? key : encodedKey;
 }
 
-export function describeValueForErrorMessage(value: mixed): string {
+function describeTaggedObject(value) {
+  switch (value.$$typeof) {
+    case CLIENT_REFERENCE_TAG:
+      return 'client';
+    case REACT_LEDGER_DATA_TYPE:
+      return 'LedgerData';
+    case REACT_LEDGER_TOTAL_TYPE:
+      return 'LedgerTotal';
+  }
+}
+
+export function describeValueForErrorMessage(value) {
   switch (typeof value) {
-    case 'string': {
-      return JSON.stringify(
-        value.length <= 10 ? value : value.slice(0, 10) + '...',
-      );
-    }
+    case 'string':
+      return JSON.stringify(value.length <= 10 ? value : value.slice(0, 10) + '...');
     case 'object': {
       if (isArray(value)) {
         return '[...]';
       }
-      if (value !== null && value.$$typeof === CLIENT_REFERENCE_TAG) {
-        return describeClientReference(value);
-      }
-      if (value !== null && value.$$typeof === REACT_LEDGER_DATA_TYPE) {
-        return 'LedgerData';
-      }
-      if (value !== null && value.$$typeof === REACT_LEDGER_TOTAL_TYPE) {
-        return 'LedgerTotal';
+      const tagged = value !== null && describeTaggedObject(value);
+      if (tagged) {
+        return tagged;
       }
       const name = objectName(value);
-      if (name === 'Object') {
-        return '{...}';
-      }
-      return name;
+      return name === 'Object' ? '{...}' : name;
     }
     case 'function': {
-      if ((value as any).$$typeof === CLIENT_REFERENCE_TAG) {
-        return describeClientReference(value);
+      if (value.$$typeof === CLIENT_REFERENCE_TAG) {
+        return 'client';
       }
-      const name = (value as any).displayName || value.name;
+      const name = value.displayName || value.name;
       return name ? 'function ' + name : 'function';
     }
     default:
@@ -142,19 +107,18 @@ export function describeValueForErrorMessage(value: mixed): string {
   }
 }
 
-function describeElementType(type: any): string {
+function describeElementType(type) {
   if (typeof type === 'string') {
     return type;
   }
-  switch (type) {
-    case REACT_SUSPENSE_TYPE:
-      return 'Suspense';
-    case REACT_SUSPENSE_LIST_TYPE:
-      return 'SuspenseList';
-    case REACT_VIEW_TRANSITION_TYPE:
-      if (enableViewTransition) {
-        return 'ViewTransition';
-      }
+  if (type === REACT_SUSPENSE_TYPE) {
+    return 'Suspense';
+  }
+  if (type === REACT_SUSPENSE_LIST_TYPE) {
+    return 'SuspenseList';
+  }
+  if (type === REACT_VIEW_TRANSITION_TYPE && enableViewTransition) {
+    return 'ViewTransition';
   }
   if (typeof type === 'object') {
     switch (type.$$typeof) {
@@ -163,12 +127,9 @@ function describeElementType(type: any): string {
       case REACT_MEMO_TYPE:
         return describeElementType(type.type);
       case REACT_LAZY_TYPE: {
-        const lazyComponent: LazyComponent<any, any> = type as any;
-        const payload = lazyComponent._payload;
-        const init = lazyComponent._init;
+        const init = type._init;
         try {
-          // Lazy may contain any component type so we recursively resolve it.
-          return describeElementType(init(payload));
+          return describeElementType(init(type._payload));
         } catch (x) {}
       }
     }
@@ -176,16 +137,14 @@ function describeElementType(type: any): string {
   return '';
 }
 
-const CLIENT_REFERENCE_TAG = Symbol.for('react.client.reference');
-
-function describeClientReference(ref: any) {
-  return 'client';
+function describeNested(value) {
+  return typeof value === 'object' && value !== null
+    ? describeObjectForErrorMessage(value)
+    : describeValueForErrorMessage(value);
 }
 
-export function describeObjectForErrorMessage(
-  objectOrArray: {+[key: string | number]: mixed, ...} | $ReadOnlyArray<mixed>,
-  expandedName?: string,
-): string {
+// With expandedName, that property is never elided and a second line marks it with carets.
+export function describeObjectForErrorMessage(objectOrArray, expandedName) {
   const objKind = objectName(objectOrArray);
   if (objKind !== 'Object' && objKind !== 'Array') {
     return objKind;
@@ -193,132 +152,61 @@ export function describeObjectForErrorMessage(
   let str = '';
   let start = -1;
   let length = 0;
+  function append(part, name, maxLength, elision) {
+    if (name === expandedName) {
+      start = str.length;
+      length = part.length;
+      str += part;
+    } else {
+      str += part.length < maxLength && str.length + part.length < 40 ? part : elision;
+    }
+  }
+
   if (isArray(objectOrArray)) {
     if (__DEV__ && jsxChildrenParents.has(objectOrArray)) {
-      // Print JSX Children
       const type = jsxChildrenParents.get(objectOrArray);
       str = '<' + describeElementType(type) + '>';
-      const array: $ReadOnlyArray<mixed> = objectOrArray;
-      for (let i = 0; i < array.length; i++) {
-        const value = array[i];
-        let substr;
-        if (typeof value === 'string') {
-          substr = value;
-        } else if (typeof value === 'object' && value !== null) {
-          substr = '{' + describeObjectForErrorMessage(value) + '}';
-        } else {
-          substr = '{' + describeValueForErrorMessage(value) + '}';
-        }
-        if ('' + i === expandedName) {
-          start = str.length;
-          length = substr.length;
-          str += substr;
-        } else if (substr.length < 15 && str.length + substr.length < 40) {
-          str += substr;
-        } else {
-          str += '{...}';
-        }
+      for (let i = 0; i < objectOrArray.length; i++) {
+        const value = objectOrArray[i];
+        const part = typeof value === 'string' ? value : '{' + describeNested(value) + '}';
+        append(part, '' + i, 15, '{...}');
       }
       str += '</' + describeElementType(type) + '>';
     } else {
-      // Print Array
       str = '[';
-      const array: $ReadOnlyArray<mixed> = objectOrArray;
-      for (let i = 0; i < array.length; i++) {
+      for (let i = 0; i < objectOrArray.length; i++) {
         if (i > 0) {
           str += ', ';
         }
-        const value = array[i];
-        let substr;
-        if (typeof value === 'object' && value !== null) {
-          substr = describeObjectForErrorMessage(value);
-        } else {
-          substr = describeValueForErrorMessage(value);
-        }
-        if ('' + i === expandedName) {
-          start = str.length;
-          length = substr.length;
-          str += substr;
-        } else if (substr.length < 10 && str.length + substr.length < 40) {
-          str += substr;
-        } else {
-          str += '...';
-        }
+        append(describeNested(objectOrArray[i]), '' + i, 10, '...');
       }
       str += ']';
     }
+  } else if (objectOrArray.$$typeof === REACT_ELEMENT_TYPE) {
+    str = '<' + describeElementType(objectOrArray.type) + '/>';
   } else {
-    if (objectOrArray.$$typeof === REACT_ELEMENT_TYPE) {
-      str = '<' + describeElementType(objectOrArray.type) + '/>';
-    } else if (objectOrArray.$$typeof === CLIENT_REFERENCE_TAG) {
-      return describeClientReference(objectOrArray);
-    } else if (objectOrArray.$$typeof === REACT_LEDGER_DATA_TYPE) {
-      // Avoid traversing the request held by ledger wrappers.
-      return 'LedgerData';
-    } else if (objectOrArray.$$typeof === REACT_LEDGER_TOTAL_TYPE) {
-      return 'LedgerTotal';
-    } else if (__DEV__ && jsxPropsParents.has(objectOrArray)) {
-      // Print JSX
-      const type = jsxPropsParents.get(objectOrArray);
-      str = '<' + (describeElementType(type) || '...');
-      const object: {+[key: string | number]: mixed, ...} = objectOrArray;
-      const names = Object.keys(object);
+    const tagged = describeTaggedObject(objectOrArray);
+    if (tagged) {
+      return tagged;
+    }
+    const names = Object.keys(objectOrArray);
+    if (__DEV__ && jsxPropsParents.has(objectOrArray)) {
+      str = '<' + (describeElementType(jsxPropsParents.get(objectOrArray)) || '...');
       for (let i = 0; i < names.length; i++) {
-        str += ' ';
         const name = names[i];
-        str += describeKeyForErrorMessage(name) + '=';
-        const value = object[name];
-        let substr;
-        if (
-          name === expandedName &&
-          typeof value === 'object' &&
-          value !== null
-        ) {
-          substr = describeObjectForErrorMessage(value);
-        } else {
-          substr = describeValueForErrorMessage(value);
-        }
-        if (typeof value !== 'string') {
-          substr = '{' + substr + '}';
-        }
-        if (name === expandedName) {
-          start = str.length;
-          length = substr.length;
-          str += substr;
-        } else if (substr.length < 10 && str.length + substr.length < 40) {
-          str += substr;
-        } else {
-          str += '...';
-        }
+        const value = objectOrArray[name];
+        str += ' ' + describeKeyForErrorMessage(name) + '=';
+        const part =
+          name === expandedName ? describeNested(value) : describeValueForErrorMessage(value);
+        append(typeof value === 'string' ? part : '{' + part + '}', name, 10, '...');
       }
       str += '>';
     } else {
-      // Print Object
       str = '{';
-      const object: {+[key: string | number]: mixed, ...} = objectOrArray;
-      const names = Object.keys(object);
       for (let i = 0; i < names.length; i++) {
-        if (i > 0) {
-          str += ', ';
-        }
         const name = names[i];
-        str += describeKeyForErrorMessage(name) + ': ';
-        const value = object[name];
-        let substr;
-        if (typeof value === 'object' && value !== null) {
-          substr = describeObjectForErrorMessage(value);
-        } else {
-          substr = describeValueForErrorMessage(value);
-        }
-        if (name === expandedName) {
-          start = str.length;
-          length = substr.length;
-          str += substr;
-        } else if (substr.length < 10 && str.length + substr.length < 40) {
-          str += substr;
-        } else {
-          str += '...';
-        }
+        str += (i > 0 ? ', ' : '') + describeKeyForErrorMessage(name) + ': ';
+        append(describeNested(objectOrArray[name]), name, 10, '...');
       }
       str += '}';
     }
@@ -326,9 +214,7 @@ export function describeObjectForErrorMessage(
   if (expandedName === undefined) {
     return str;
   }
-  if (start > -1 && length > 0) {
-    const highlight = ' '.repeat(start) + '^'.repeat(length);
-    return '\n  ' + str + '\n  ' + highlight;
-  }
-  return '\n  ' + str;
+  return (
+    '\n  ' + str + (start > -1 && length > 0 ? '\n  ' + ' '.repeat(start) + '^'.repeat(length) : '')
+  );
 }

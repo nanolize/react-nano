@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support mutation
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): any {
   throw new Error(
     'The current renderer does not support Singletons. ' +
@@ -18,10 +16,9 @@ function shim(...args: any): any {
   );
 }
 
-// Resources (when unsupported)
 export const supportsSingletons: boolean = false;
-export const resolveSingletonInstance = shim;
-export const acquireSingletonInstance = shim;
-export const releaseSingletonInstance = shim;
-export const isHostSingletonType = shim;
-export const isSingletonScope = shim;
+export const resolveSingletonInstance = shim,
+  acquireSingletonInstance = shim,
+  releaseSingletonInstance = shim,
+  isHostSingletonType = shim,
+  isSingletonScope = shim;

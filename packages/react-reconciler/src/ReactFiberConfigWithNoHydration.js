@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support hydration
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support hydration. ' +
@@ -18,48 +16,48 @@ function shim(...args: any): empty {
   );
 }
 
-// Hydration (when unsupported)
 export type ActivityInstance = mixed;
 export type SuspenseInstance = mixed;
+
 export const supportsHydration: boolean = false;
-export const isSuspenseInstancePending = shim;
-export const isSuspenseInstanceFallback = shim;
-export const getSuspenseInstanceFallbackErrorDetails = shim;
-export const registerSuspenseInstanceRetry = shim;
-export const canHydrateFormStateMarker = shim;
-export const isFormStateMarkerMatching = shim;
-export const getNextHydratableSibling = shim;
-export const getNextHydratableSiblingAfterSingleton = shim;
-export const getFirstHydratableChild = shim;
-export const getFirstHydratableChildWithinContainer = shim;
-export const getFirstHydratableChildWithinActivityInstance = shim;
-export const getFirstHydratableChildWithinSuspenseInstance = shim;
-export const getFirstHydratableChildWithinSingleton = shim;
-export const canHydrateInstance = shim;
-export const canHydrateTextInstance = shim;
-export const canHydrateActivityInstance = shim;
-export const canHydrateSuspenseInstance = shim;
-export const hydrateInstance = shim;
-export const hydrateTextInstance = shim;
-export const hydrateActivityInstance = shim;
-export const hydrateSuspenseInstance = shim;
-export const getNextHydratableInstanceAfterActivityInstance = shim;
-export const getNextHydratableInstanceAfterSuspenseInstance = shim;
-export const finalizeHydratedChildren = shim;
-export const commitHydratedInstance = shim;
-export const commitHydratedContainer = shim;
-export const commitHydratedActivityInstance = shim;
-export const commitHydratedSuspenseInstance = shim;
-export const flushHydrationEvents = shim;
-export const clearActivityBoundary = shim;
-export const clearSuspenseBoundary = shim;
-export const clearActivityBoundaryFromContainer = shim;
-export const clearSuspenseBoundaryFromContainer = shim;
-export const hideDehydratedBoundary = shim;
-export const unhideDehydratedBoundary = shim;
-export const shouldDeleteUnhydratedTailInstances = shim;
-export const diffHydratedPropsForDevWarnings = shim;
-export const diffHydratedTextForDevWarnings = shim;
-export const describeHydratableInstanceForDevWarnings = shim;
-export const validateHydratableInstance = shim;
-export const validateHydratableTextInstance = shim;
+export const isSuspenseInstancePending = shim,
+  isSuspenseInstanceFallback = shim,
+  getSuspenseInstanceFallbackErrorDetails = shim,
+  registerSuspenseInstanceRetry = shim,
+  canHydrateFormStateMarker = shim,
+  isFormStateMarkerMatching = shim,
+  getNextHydratableSibling = shim,
+  getNextHydratableSiblingAfterSingleton = shim,
+  getFirstHydratableChild = shim,
+  getFirstHydratableChildWithinContainer = shim,
+  getFirstHydratableChildWithinActivityInstance = shim,
+  getFirstHydratableChildWithinSuspenseInstance = shim,
+  getFirstHydratableChildWithinSingleton = shim,
+  canHydrateInstance = shim,
+  canHydrateTextInstance = shim,
+  canHydrateActivityInstance = shim,
+  canHydrateSuspenseInstance = shim,
+  hydrateInstance = shim,
+  hydrateTextInstance = shim,
+  hydrateActivityInstance = shim,
+  hydrateSuspenseInstance = shim,
+  getNextHydratableInstanceAfterActivityInstance = shim,
+  getNextHydratableInstanceAfterSuspenseInstance = shim,
+  finalizeHydratedChildren = shim,
+  commitHydratedInstance = shim,
+  commitHydratedContainer = shim,
+  commitHydratedActivityInstance = shim,
+  commitHydratedSuspenseInstance = shim,
+  flushHydrationEvents = shim,
+  clearActivityBoundary = shim,
+  clearSuspenseBoundary = shim,
+  clearActivityBoundaryFromContainer = shim,
+  clearSuspenseBoundaryFromContainer = shim,
+  hideDehydratedBoundary = shim,
+  unhideDehydratedBoundary = shim,
+  shouldDeleteUnhydratedTailInstances = shim,
+  diffHydratedPropsForDevWarnings = shim,
+  diffHydratedTextForDevWarnings = shim,
+  describeHydratableInstanceForDevWarnings = shim,
+  validateHydratableInstance = shim,
+  validateHydratableTextInstance = shim;

@@ -23,93 +23,67 @@ import {
   deleteChildFromFragmentInstance,
 } from './ReactFiberConfig';
 
+// The instances of the Fragments that have one between `fiber` and its nearest host component,
+// singleton or root, nearest first; null when there is none. Portals and hoistables do not end
+// the search, though they are host parents for placement.
+export function getParentFragmentInstances(
+  fiber: Fiber,
+): null | Array<FragmentInstanceType> {
+  let found: null | Array<FragmentInstanceType> = null;
+  for (let parent = fiber.return; parent !== null; parent = parent.return) {
+    const tag = parent.tag;
+    if (tag === Fragment && parent.stateNode !== null) {
+      if (found === null) {
+        found = [parent.stateNode];
+      } else {
+        found.push(parent.stateNode);
+      }
+    } else if (
+      tag === HostComponent ||
+      tag === HostRoot ||
+      (supportsSingletons && tag === HostSingleton)
+    ) {
+      break;
+    }
+  }
+  return found;
+}
+
+// Only for a host fiber that is inserted for the first time.
 export function commitNewChildToFragmentInstances(
   fiber: Fiber,
   parentFragmentInstances: null | Array<FragmentInstanceType>,
 ): void {
+  const tag = fiber.tag;
   if (
-    (fiber.tag !== HostComponent &&
-      fiber.tag !== HostSingleton &&
-      fiber.tag !== HostText) ||
-    // Only run fragment insertion effects for initial insertions
+    parentFragmentInstances === null ||
     fiber.alternate !== null ||
-    parentFragmentInstances === null
+    (tag !== HostComponent && tag !== HostSingleton && tag !== HostText)
   ) {
     return;
   }
   for (let i = 0; i < parentFragmentInstances.length; i++) {
-    const fragmentInstance = parentFragmentInstances[i];
-    commitNewChildToFragmentInstance(fiber.stateNode, fragmentInstance);
+    commitNewChildToFragmentInstance(
+      fiber.stateNode,
+      parentFragmentInstances[i],
+    );
   }
 }
 
 export function commitFragmentInstanceInsertionEffects(fiber: Fiber): void {
-  let parent = fiber.return;
-  while (parent !== null) {
-    if (isFragmentInstanceParent(parent)) {
-      const fragmentInstance: FragmentInstanceType = parent.stateNode;
-      commitNewChildToFragmentInstance(fiber.stateNode, fragmentInstance);
+  const instances = getParentFragmentInstances(fiber);
+  if (instances !== null) {
+    for (let i = 0; i < instances.length; i++) {
+      commitNewChildToFragmentInstance(fiber.stateNode, instances[i]);
     }
-
-    if (isFragmentInstanceHostBoundary(parent)) {
-      return;
-    }
-
-    parent = parent.return;
   }
 }
 
 export function commitFragmentInstanceDeletionEffects(fiber: Fiber): void {
-  let parent = fiber.return;
-  while (parent !== null) {
-    if (isFragmentInstanceParent(parent)) {
-      const fragmentInstance: FragmentInstanceType = parent.stateNode;
-      deleteChildFromFragmentInstance(fiber.stateNode, fragmentInstance);
+  const instances = getParentFragmentInstances(fiber);
+  if (instances !== null) {
+    for (let i = 0; i < instances.length; i++) {
+      deleteChildFromFragmentInstance(fiber.stateNode, instances[i]);
     }
-
-    if (isFragmentInstanceHostBoundary(parent)) {
-      return;
-    }
-
-    parent = parent.return;
   }
-}
-
-export function getParentFragmentInstances(
-  fiber: Fiber,
-): null | Array<FragmentInstanceType> {
-  let parentFragmentInstances = null;
-  let parent = fiber.return;
-  while (parent !== null) {
-    if (isFragmentInstanceParent(parent)) {
-      const fragmentInstance: FragmentInstanceType = parent.stateNode;
-      if (parentFragmentInstances === null) {
-        parentFragmentInstances = [fragmentInstance];
-      } else {
-        parentFragmentInstances.push(fragmentInstance);
-      }
-    }
-    if (isFragmentInstanceHostBoundary(parent)) {
-      break;
-    }
-    parent = parent.return;
-  }
-  return parentFragmentInstances;
-}
-
-// HostPortal / HostHoistable are host parents for placement, but not for
-// fragment instance ancestry — commit bookkeeping walks past them so it
-// matches getFragmentParentInstanceOrContainerFiber. HostSingleton is a
-// fragment host boundary (and a collected child) even when it is not a
-// placement scope.
-function isFragmentInstanceHostBoundary(fiber: Fiber): boolean {
-  return (
-    fiber.tag === HostComponent ||
-    fiber.tag === HostRoot ||
-    (supportsSingletons ? fiber.tag === HostSingleton : false)
-  );
-}
-
-function isFragmentInstanceParent(fiber: Fiber): boolean {
-  return fiber && fiber.tag === Fragment && fiber.stateNode !== null;
 }

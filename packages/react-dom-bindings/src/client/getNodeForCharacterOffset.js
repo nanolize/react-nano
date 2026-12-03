@@ -1,71 +1,30 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
+// @flow
 import {TEXT_NODE} from './HTMLNodeType';
 
-/**
- * Given any node return the first leaf node without children.
- *
- * @param {DOMElement|DOMTextNode} node
- * @return {DOMElement|DOMTextNode}
- */
-function getLeafNode(node: ?(Node | Element)) {
+function deepestFirst(node: ?Node): ?Node {
   while (node && node.firstChild) {
     node = node.firstChild;
   }
   return node;
 }
 
-/**
- * Get the next sibling within a container. This will walk up the
- * DOM if a node's siblings have been exhausted.
- *
- * @param {DOMElement|DOMTextNode} node
- * @return {?DOMElement|DOMTextNode}
- */
-function getSiblingNode(node: ?(Node | Element)) {
-  while (node) {
-    if (node.nextSibling) {
-      return node.nextSibling;
-    }
-    node = node.parentNode;
-  }
-}
-
-/**
- * Get object describing the nodes which contain characters at offset.
- *
- * @param {DOMElement|DOMTextNode} root
- * @param {number} offset
- * @return {?object}
- */
-function getNodeForCharacterOffset(root: Element, offset: number): ?Object {
-  let node = getLeafNode(root);
-  let nodeStart = 0;
-  let nodeEnd = 0;
-
+// The text node under root that holds the character at `offset` of root's text, as
+// {node, offset within that node}; undefined when offset is past the end.
+export default function getNodeForCharacterOffset(root: Element, offset: number): ?Object {
+  let start = 0;
+  let node = deepestFirst(root);
   while (node) {
     if (node.nodeType === TEXT_NODE) {
-      nodeEnd = nodeStart + node.textContent.length;
-
-      if (nodeStart <= offset && nodeEnd >= offset) {
-        return {
-          node: node,
-          offset: offset - nodeStart,
-        };
+      const end = start + node.textContent.length;
+      if (start <= offset && end >= offset) {
+        return {node, offset: offset - start};
       }
-
-      nodeStart = nodeEnd;
+      start = end;
     }
-
-    node = getLeafNode(getSiblingNode(node));
+    let next: ?Node = node;
+    while (next && !next.nextSibling) {
+      next = next.parentNode;
+    }
+    node = deepestFirst(next && next.nextSibling);
   }
 }
-
-export default getNodeForCharacterOffset;

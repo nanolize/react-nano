@@ -8,11 +8,8 @@
  */
 
 import type {Fiber} from './ReactInternalTypes';
-
 import type {SuspendedReason} from './ReactFiberWorkLoop';
-
 import type {Lane, Lanes} from './ReactFiberLane';
-
 import type {CapturedValue} from './ReactCapturedValue';
 
 import {
@@ -23,24 +20,17 @@ import {
   includesBlockingLane,
   NoLanes,
 } from './ReactFiberLane';
-
 import {resolveEventType, resolveEventTimeStamp} from './ReactFiberConfig';
-
 import {
   enableProfilerCommitHooks,
   enableProfilerNestedUpdatePhase,
   enableProfilerTimer,
   enableComponentPerformanceTrack,
 } from 'shared/ReactFeatureFlags';
-
 import getComponentNameFromFiber from './getComponentNameFromFiber';
 import {isAlreadyRendering} from './ReactFiberWorkLoop';
+import {now} from './Scheduler';
 
-// Intentionally not named imports because Rollup would use dynamic dispatch for
-// CommonJS interop named imports.
-import * as Scheduler from 'scheduler';
-
-const {unstable_now: now} = Scheduler;
 
 const createTask =
   // eslint-disable-next-line react-internal/no-production-logging
@@ -49,11 +39,12 @@ const createTask =
       console.createTask
     : (name: string) => null;
 
+export opaque type UpdateType = 0 | 1 | 2;
 export const REGULAR_UPDATE: UpdateType = 0;
 export const SPAWNED_UPDATE: UpdateType = 1;
 export const PINGED_UPDATE: UpdateType = 2;
-export opaque type UpdateType = 0 | 1 | 2;
 
+// All times are Scheduler times in ms; a negative one is not set.
 export let renderStartTime: number = -0;
 export let commitStartTime: number = -0;
 export let commitEndTime: number = -0;
@@ -66,38 +57,41 @@ export let componentEffectEndTime: number = -1.1;
 export let componentEffectErrors: null | Array<CapturedValue<mixed>> = null;
 export let componentEffectSpawnedUpdate: boolean = false;
 
+// Each track keeps the first update since its last render: when it was scheduled, by which
+// method of which component, and the event it came from. The clamp time is the end of the
+// track's previous render, before which nothing of the next one is logged.
 export let blockingClampTime: number = -0;
-export let blockingUpdateTime: number = -1.1; // First sync setState scheduled.
-export let blockingUpdateTask: null | ConsoleTask = null; // First sync setState's stack trace.
+export let blockingUpdateTime: number = -1.1;
+export let blockingUpdateTask: null | ConsoleTask = null;
 export let blockingUpdateType: UpdateType = 0;
-export let blockingUpdateMethodName: null | string = null; // The name of the method that caused first sync update.
-export let blockingUpdateComponentName: null | string = null; // The name of the component where first sync update happened.
-export let blockingEventTime: number = -1.1; // Event timeStamp of the first setState.
-export let blockingEventType: null | string = null; // Event type of the first setState.
+export let blockingUpdateMethodName: null | string = null;
+export let blockingUpdateComponentName: null | string = null;
+export let blockingEventTime: number = -1.1;
+export let blockingEventType: null | string = null;
 export let blockingEventRepeatTime: number = -1.1;
 export let blockingSuspendedTime: number = -1.1;
 
 export let gestureClampTime: number = -0;
-export let gestureUpdateTime: number = -1.1; // First setOptimistic scheduled inside startGestureTransition.
-export let gestureUpdateTask: null | ConsoleTask = null; // First sync setState's stack trace.
+export let gestureUpdateTime: number = -1.1;
+export let gestureUpdateTask: null | ConsoleTask = null;
 export let gestureUpdateType: UpdateType = 0;
-export let gestureUpdateMethodName: null | string = null; // The name of the method that caused first gesture update.
-export let gestureUpdateComponentName: null | string = null; // The name of the component where first gesture update happened.
-export let gestureEventTime: number = -1.1; // Event timeStamp of the first setState.
-export let gestureEventType: null | string = null; // Event type of the first setState.
+export let gestureUpdateMethodName: null | string = null;
+export let gestureUpdateComponentName: null | string = null;
+export let gestureEventTime: number = -1.1;
+export let gestureEventType: null | string = null;
 export let gestureEventRepeatTime: number = -1.1;
 export let gestureSuspendedTime: number = -1.1;
 
-// TODO: This should really be one per Transition lane.
 export let transitionClampTime: number = -0;
-export let transitionStartTime: number = -1.1; // First startTransition call before setState.
-export let transitionUpdateTime: number = -1.1; // First transition setState scheduled.
+// The first startTransition call, which may come before the first setState.
+export let transitionStartTime: number = -1.1;
+export let transitionUpdateTime: number = -1.1;
 export let transitionUpdateType: UpdateType = 0;
-export let transitionUpdateTask: null | ConsoleTask = null; // First transition setState's stack trace.
-export let transitionUpdateMethodName: null | string = null; // The name of the method that caused first transition update.
-export let transitionUpdateComponentName: null | string = null; // The name of the component where first transition update happened.
-export let transitionEventTime: number = -1.1; // Event timeStamp of the first transition.
-export let transitionEventType: null | string = null; // Event type of the first transition.
+export let transitionUpdateTask: null | ConsoleTask = null;
+export let transitionUpdateMethodName: null | string = null;
+export let transitionUpdateComponentName: null | string = null;
+export let transitionEventTime: number = -1.1;
+export let transitionEventType: null | string = null;
 export let transitionEventRepeatTime: number = -1.1;
 export let transitionSuspendedTime: number = -1.1;
 
@@ -105,17 +99,51 @@ export let retryClampTime: number = -0;
 export let idleClampTime: number = -0;
 
 export let animatingLanes: Lanes = NoLanes;
-export let animatingTask: null | ConsoleTask = null; // First ViewTransition applying an Animation.
+// The first ViewTransition that applied an animation.
+export let animatingTask: null | ConsoleTask = null;
 
 export let yieldReason: SuspendedReason = 0 as any;
-export let yieldStartTime: number = -1.1; // The time when we yielded to the event loop
+export let yieldStartTime: number = -1.1;
 
 export function startYieldTimer(reason: SuspendedReason) {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    yieldStartTime = now();
+    yieldReason = reason;
   }
-  yieldStartTime = now();
-  yieldReason = reason;
+}
+
+// The three below record the event being handled. An event with the time and type of the
+// one before the track's last render is a repeat; a blocking one then is a spawned update.
+function recordBlockingEvent() {
+  const time = resolveEventTimeStamp();
+  const type = resolveEventType();
+  if (time !== blockingEventRepeatTime || type !== blockingEventType) {
+    blockingEventRepeatTime = -1.1;
+  } else if (type !== null) {
+    blockingUpdateType = SPAWNED_UPDATE;
+  }
+  blockingEventTime = time;
+  blockingEventType = type;
+}
+
+function recordGestureEvent() {
+  const time = resolveEventTimeStamp();
+  const type = resolveEventType();
+  if (time !== gestureEventRepeatTime || type !== gestureEventType) {
+    gestureEventRepeatTime = -1.1;
+  }
+  gestureEventTime = time;
+  gestureEventType = type;
+}
+
+function recordTransitionEvent() {
+  const time = resolveEventTimeStamp();
+  const type = resolveEventType();
+  if (time !== transitionEventRepeatTime || type !== transitionEventType) {
+    transitionEventRepeatTime = -1.1;
+  }
+  transitionEventTime = time;
+  transitionEventType = type;
 }
 
 export function startUpdateTimerByLane(
@@ -123,135 +151,74 @@ export function startUpdateTimerByLane(
   method: string,
   fiber: Fiber | null,
 ): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
+  if (!(enableProfilerTimer && enableComponentPerformanceTrack)) {
     return;
   }
+  const hasName = __DEV__ && fiber != null;
   if (isGestureRender(lane)) {
     if (gestureUpdateTime < 0) {
       gestureUpdateTime = now();
       gestureUpdateTask = createTask(method);
       gestureUpdateMethodName = method;
-      if (__DEV__ && fiber != null) {
-        gestureUpdateComponentName = getComponentNameFromFiber(fiber);
+      if (hasName) {
+        gestureUpdateComponentName = getComponentNameFromFiber(fiber as any);
       }
-      const newEventTime = resolveEventTimeStamp();
-      const newEventType = resolveEventType();
-      if (
-        newEventTime !== gestureEventRepeatTime ||
-        newEventType !== gestureEventType
-      ) {
-        gestureEventRepeatTime = -1.1;
-      }
-      gestureEventTime = newEventTime;
-      gestureEventType = newEventType;
+      recordGestureEvent();
     }
   } else if (isBlockingLane(lane)) {
     if (blockingUpdateTime < 0) {
       blockingUpdateTime = now();
       blockingUpdateTask = createTask(method);
       blockingUpdateMethodName = method;
-      if (__DEV__ && fiber != null) {
-        blockingUpdateComponentName = getComponentNameFromFiber(fiber);
+      if (hasName) {
+        blockingUpdateComponentName = getComponentNameFromFiber(fiber as any);
       }
       if (isAlreadyRendering()) {
         componentEffectSpawnedUpdate = true;
         blockingUpdateType = SPAWNED_UPDATE;
       }
-      const newEventTime = resolveEventTimeStamp();
-      const newEventType = resolveEventType();
-      if (
-        newEventTime !== blockingEventRepeatTime ||
-        newEventType !== blockingEventType
-      ) {
-        blockingEventRepeatTime = -1.1;
-      } else if (newEventType !== null) {
-        // If this is a second update in the same event, we treat it as a spawned update.
-        // This might be a microtask spawned from useEffect, multiple flushSync or
-        // a setState in a microtask spawned after the first setState. Regardless it's bad.
-        blockingUpdateType = SPAWNED_UPDATE;
-      }
-      blockingEventTime = newEventTime;
-      blockingEventType = newEventType;
+      recordBlockingEvent();
     }
-  } else if (isTransitionLane(lane)) {
-    if (transitionUpdateTime < 0) {
-      transitionUpdateTime = now();
-      transitionUpdateTask = createTask(method);
-      transitionUpdateMethodName = method;
-      if (__DEV__ && fiber != null) {
-        transitionUpdateComponentName = getComponentNameFromFiber(fiber);
-      }
-      if (transitionStartTime < 0) {
-        const newEventTime = resolveEventTimeStamp();
-        const newEventType = resolveEventType();
-        if (
-          newEventTime !== transitionEventRepeatTime ||
-          newEventType !== transitionEventType
-        ) {
-          transitionEventRepeatTime = -1.1;
-        }
-        transitionEventTime = newEventTime;
-        transitionEventType = newEventType;
-      }
+  } else if (isTransitionLane(lane) && transitionUpdateTime < 0) {
+    transitionUpdateTime = now();
+    transitionUpdateTask = createTask(method);
+    transitionUpdateMethodName = method;
+    if (hasName) {
+      transitionUpdateComponentName = getComponentNameFromFiber(fiber as any);
+    }
+    if (transitionStartTime < 0) {
+      recordTransitionEvent();
     }
   }
 }
 
+// A host action (a form submission) updates on both the blocking and the transition track.
 export function startHostActionTimer(fiber: Fiber): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
+  if (!(enableProfilerTimer && enableComponentPerformanceTrack)) {
     return;
   }
-  // This schedules an update on both the blocking lane for the pending state and on the
-  // transition lane for the action update. Using the debug task from the host fiber.
+  const task = __DEV__ && fiber._debugTask != null ? fiber._debugTask : null;
   if (blockingUpdateTime < 0) {
     blockingUpdateTime = now();
-    blockingUpdateTask =
-      __DEV__ && fiber._debugTask != null ? fiber._debugTask : null;
+    blockingUpdateTask = task;
     if (isAlreadyRendering()) {
       blockingUpdateType = SPAWNED_UPDATE;
     }
-    const newEventTime = resolveEventTimeStamp();
-    const newEventType = resolveEventType();
-    if (
-      newEventTime !== blockingEventRepeatTime ||
-      newEventType !== blockingEventType
-    ) {
-      blockingEventRepeatTime = -1.1;
-    } else if (newEventType !== null) {
-      // If this is a second update in the same event, we treat it as a spawned update.
-      // This might be a microtask spawned from useEffect, multiple flushSync or
-      // a setState in a microtask spawned after the first setState. Regardless it's bad.
-      blockingUpdateType = SPAWNED_UPDATE;
-    }
-    blockingEventTime = newEventTime;
-    blockingEventType = newEventType;
+    recordBlockingEvent();
   }
   if (transitionUpdateTime < 0) {
     transitionUpdateTime = now();
-    transitionUpdateTask =
-      __DEV__ && fiber._debugTask != null ? fiber._debugTask : null;
+    transitionUpdateTask = task;
     if (transitionStartTime < 0) {
-      const newEventTime = resolveEventTimeStamp();
-      const newEventType = resolveEventType();
-      if (
-        newEventTime !== transitionEventRepeatTime ||
-        newEventType !== transitionEventType
-      ) {
-        transitionEventRepeatTime = -1.1;
-      }
-      transitionEventTime = newEventTime;
-      transitionEventType = newEventType;
+      recordTransitionEvent();
     }
   }
 }
 
 export function startPingTimerByLanes(lanes: Lanes): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
+  if (!(enableProfilerTimer && enableComponentPerformanceTrack)) {
     return;
   }
-  // Mark the update time and clamp anything before it because we don't want
-  // to show the event time for pings but we also don't want to clear it
-  // because we still need to track if this was a repeat.
   if (isGestureRender(lanes)) {
     if (gestureUpdateTime < 0) {
       gestureClampTime = gestureUpdateTime = now();
@@ -264,17 +231,15 @@ export function startPingTimerByLanes(lanes: Lanes): void {
       blockingUpdateTask = createTask('Promise Resolved');
       blockingUpdateType = PINGED_UPDATE;
     }
-  } else if (includesTransitionLane(lanes)) {
-    if (transitionUpdateTime < 0) {
-      transitionClampTime = transitionUpdateTime = now();
-      transitionUpdateTask = createTask('Promise Resolved');
-      transitionUpdateType = PINGED_UPDATE;
-    }
+  } else if (includesTransitionLane(lanes) && transitionUpdateTime < 0) {
+    transitionClampTime = transitionUpdateTime = now();
+    transitionUpdateTask = createTask('Promise Resolved');
+    transitionUpdateType = PINGED_UPDATE;
   }
 }
 
 export function trackSuspendedTime(lanes: Lanes, renderEndTime: number) {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
+  if (!(enableProfilerTimer && enableComponentPerformanceTrack)) {
     return;
   }
   if (isGestureRender(lanes)) {
@@ -298,26 +263,18 @@ export function clearBlockingTimers(): void {
 }
 
 export function startAsyncTransitionTimer(): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
-  }
-  if (transitionStartTime < 0 && transitionUpdateTime < 0) {
+  if (
+    enableProfilerTimer &&
+    enableComponentPerformanceTrack &&
+    transitionStartTime < 0 &&
+    transitionUpdateTime < 0
+  ) {
     transitionStartTime = now();
-    const newEventTime = resolveEventTimeStamp();
-    const newEventType = resolveEventType();
-    if (
-      newEventTime !== transitionEventRepeatTime ||
-      newEventType !== transitionEventType
-    ) {
-      transitionEventRepeatTime = -1.1;
-    }
-    transitionEventTime = newEventTime;
-    transitionEventType = newEventType;
+    recordTransitionEvent();
   }
 }
 
 export function hasScheduledTransitionWork(): boolean {
-  // If we have setState on a transition or scheduled useActionState update.
   return transitionUpdateTime > -1;
 }
 
@@ -336,147 +293,120 @@ export function clearTransitionTimers(): void {
 }
 
 export function hasScheduledGestureTransitionWork(): boolean {
-  // If we have call setOptimistic on a gesture
   return gestureUpdateTime > -1;
 }
 
-export function clearGestureTimers(): void {
+// Unlike clearGestureTimers, leaves the clamp time as it is.
+export function clearGestureUpdates(): void {
   gestureUpdateTime = -1.1;
   gestureUpdateType = 0;
   gestureSuspendedTime = -1.1;
   gestureEventRepeatTime = gestureEventTime;
   gestureEventTime = -1.1;
+}
+
+export function clearGestureTimers(): void {
+  clearGestureUpdates();
   gestureClampTime = now();
 }
 
-export function clearGestureUpdates(): void {
-  // Same as clearGestureTimers but doesn't reset the clamp time because we didn't
-  // actually emit a render.
-  gestureUpdateTime = -1.1;
-  gestureUpdateType = 0;
-  gestureSuspendedTime = -1.1;
-  gestureEventRepeatTime = gestureEventTime;
-  gestureEventTime = -1.1;
-}
-
 export function clampBlockingTimers(finalTime: number): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    blockingClampTime = finalTime;
   }
-  // If we had new updates come in while we were still rendering or committing, we don't want
-  // those update times to create overlapping tracks in the performance timeline so we clamp
-  // them to the end of the commit phase.
-  blockingClampTime = finalTime;
 }
 
 export function clampGestureTimers(finalTime: number): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    gestureClampTime = finalTime;
   }
-  // If we had new updates come in while we were still rendering or committing, we don't want
-  // those update times to create overlapping tracks in the performance timeline so we clamp
-  // them to the end of the commit phase.
-  gestureClampTime = finalTime;
 }
 
 export function clampTransitionTimers(finalTime: number): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    transitionClampTime = finalTime;
   }
-  // If we had new updates come in while we were still rendering or committing, we don't want
-  // those update times to create overlapping tracks in the performance timeline so we clamp
-  // them to the end of the commit phase.
-  transitionClampTime = finalTime;
 }
 
 export function clampRetryTimers(finalTime: number): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    retryClampTime = finalTime;
   }
-  retryClampTime = finalTime;
 }
 
 export function clampIdleTimers(finalTime: number): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    idleClampTime = finalTime;
   }
-  idleClampTime = finalTime;
 }
 
+// The push functions below start a fresh measurement for a nested scope and return the
+// outer scope's value for the matching pop (or bubble) to restore.
+
 export function pushNestedEffectDurations(): number {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return 0;
   }
-  const prevEffectDuration = profilerEffectDuration;
-  profilerEffectDuration = 0; // Reset counter.
-  return prevEffectDuration;
+  const outer = profilerEffectDuration;
+  profilerEffectDuration = 0;
+  return outer;
 }
 
 export function popNestedEffectDurations(prevEffectDuration: number): number {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return 0;
   }
-  const elapsedTime = profilerEffectDuration;
+  const elapsed = profilerEffectDuration;
   profilerEffectDuration = prevEffectDuration;
-  return elapsedTime;
+  return elapsed;
 }
 
-// Like pop but it also adds the current elapsed time to the parent scope.
+// Like popNestedEffectDurations, but the outer scope also counts the nested duration.
 export function bubbleNestedEffectDurations(
   prevEffectDuration: number,
 ): number {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return 0;
   }
-  const elapsedTime = profilerEffectDuration;
+  const elapsed = profilerEffectDuration;
   profilerEffectDuration += prevEffectDuration;
-  return elapsedTime;
+  return elapsed;
 }
 
 export function resetComponentEffectTimers(): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
+  if (enableProfilerTimer && enableProfilerCommitHooks) {
+    componentEffectStartTime = -1.1;
+    componentEffectEndTime = -1.1;
   }
-  componentEffectStartTime = -1.1;
-  componentEffectEndTime = -1.1;
 }
 
 export function pushComponentEffectStart(): number {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return 0;
   }
-  const prevEffectStart = componentEffectStartTime;
-  componentEffectStartTime = -1.1; // Track the next start.
-  return prevEffectStart;
+  const outer = componentEffectStartTime;
+  componentEffectStartTime = -1.1;
+  return outer;
 }
 
+// An outer scope that had already started keeps its own, earlier start.
 export function popComponentEffectStart(prevEffectStart: number): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
-  }
-  // If the parent component didn't have a start time, we let this current time persist.
-  if (prevEffectStart >= 0) {
-    // Otherwise, we restore the previous parent's start time.
+  if (enableProfilerTimer && enableProfilerCommitHooks && prevEffectStart >= 0) {
     componentEffectStartTime = prevEffectStart;
   }
 }
 
 export function pushComponentEffectDuration(): number {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return 0;
   }
-  const prevEffectDuration = componentEffectDuration;
-  componentEffectDuration = -0; // Reset component level duration.
-  return prevEffectDuration;
+  const outer = componentEffectDuration;
+  componentEffectDuration = -0;
+  return outer;
 }
 
 export function popComponentEffectDuration(prevEffectDuration: number): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
-  }
-  // If the parent component didn't have a start time, we let this current time persist.
-  if (prevEffectDuration >= 0) {
-    // Otherwise, we restore the previous parent's start time.
+  if (enableProfilerTimer && enableProfilerCommitHooks && prevEffectDuration >= 0) {
     componentEffectDuration = prevEffectDuration;
   }
 }
@@ -484,57 +414,41 @@ export function popComponentEffectDuration(prevEffectDuration: number): void {
 export function pushComponentEffectErrors(): null | Array<
   CapturedValue<mixed>,
 > {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return null;
   }
-  const prevErrors = componentEffectErrors;
+  const outer = componentEffectErrors;
   componentEffectErrors = null;
-  return prevErrors;
+  return outer;
 }
 
 export function popComponentEffectErrors(
   prevErrors: null | Array<CapturedValue<mixed>>,
 ): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
+  if (enableProfilerTimer && enableProfilerCommitHooks) {
+    componentEffectErrors = prevErrors;
   }
-  componentEffectErrors = prevErrors;
 }
 
 export function pushComponentEffectDidSpawnUpdate(): boolean {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return false;
   }
-
-  const prev = componentEffectSpawnedUpdate;
-  componentEffectSpawnedUpdate = false; // Reset.
-  return prev;
+  const outer = componentEffectSpawnedUpdate;
+  componentEffectSpawnedUpdate = false;
+  return outer;
 }
 
 export function popComponentEffectDidSpawnUpdate(previousValue: boolean): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
+  if (enableProfilerTimer && enableProfilerCommitHooks) {
+    componentEffectSpawnedUpdate = previousValue;
   }
-
-  componentEffectSpawnedUpdate = previousValue;
 }
 
-/**
- * Tracks whether the current update was a nested/cascading update (scheduled from a layout effect).
- *
- * The overall sequence is:
- *   1. render
- *   2. commit (and call `onRender`, `onCommit`)
- *   3. check for nested updates
- *   4. flush passive effects (and call `onPostCommit`)
- *
- * Nested updates are identified in step 3 above,
- * but step 4 still applies to the work that was just committed.
- * We use two flags to track nested updates then:
- * one tracks whether the upcoming update is a nested update,
- * and the other tracks whether the current update was a nested update.
- * The first value gets synced to the second at the start of the render phase.
- */
+// A nested (cascading) update is one scheduled from a layout effect. It is noticed after the
+// commit, yet the passive effects of that commit still belong to the update before it, so
+// there are two flags: `nestedUpdateScheduled` for the upcoming update, which becomes
+// `currentUpdateIsNested` when its render phase starts.
 let currentUpdateIsNested: boolean = false;
 let nestedUpdateScheduled: boolean = false;
 
@@ -563,98 +477,76 @@ export function syncNestedUpdateFlag(): void {
 }
 
 export function recordRenderTime(): void {
-  if (!enableProfilerTimer || !enableComponentPerformanceTrack) {
-    return;
+  if (enableProfilerTimer && enableComponentPerformanceTrack) {
+    renderStartTime = now();
   }
-  renderStartTime = now();
 }
 
 export function recordCommitTime(): void {
-  if (!enableProfilerTimer) {
-    return;
+  if (enableProfilerTimer) {
+    commitStartTime = now();
   }
-  commitStartTime = now();
 }
 
 export function recordCommitEndTime(): void {
-  if (!enableProfilerTimer) {
-    return;
+  if (enableProfilerTimer) {
+    commitEndTime = now();
   }
-  commitEndTime = now();
 }
 
 export function startProfilerTimer(fiber: Fiber): void {
   if (!enableProfilerTimer) {
     return;
   }
-
   profilerStartTime = now();
-
-  if ((fiber.actualStartTime as any as number) < 0) {
+  if ((fiber.actualStartTime as any) < 0) {
     fiber.actualStartTime = profilerStartTime;
   }
 }
 
 export function stopProfilerTimerIfRunning(fiber: Fiber): void {
-  if (!enableProfilerTimer) {
-    return;
+  if (enableProfilerTimer) {
+    profilerStartTime = -1;
   }
-  profilerStartTime = -1;
+}
+
+function stopAndRecordDuration(fiber: Fiber, isComplete: boolean): void {
+  if (enableProfilerTimer && profilerStartTime >= 0) {
+    const elapsed = now() - profilerStartTime;
+    (fiber as any).actualDuration += elapsed;
+    if (isComplete) {
+      fiber.selfBaseDuration = elapsed;
+    }
+    profilerStartTime = -1;
+  }
 }
 
 export function stopProfilerTimerIfRunningAndRecordDuration(
   fiber: Fiber,
 ): void {
-  if (!enableProfilerTimer) {
-    return;
-  }
-
-  if (profilerStartTime >= 0) {
-    const elapsedTime = now() - profilerStartTime;
-    fiber.actualDuration += elapsedTime;
-    fiber.selfBaseDuration = elapsedTime;
-    profilerStartTime = -1;
-  }
+  stopAndRecordDuration(fiber, true);
 }
 
+// For a fiber that did not complete: its base duration stays what it was.
 export function stopProfilerTimerIfRunningAndRecordIncompleteDuration(
   fiber: Fiber,
 ): void {
-  if (!enableProfilerTimer) {
-    return;
-  }
-
-  if (profilerStartTime >= 0) {
-    const elapsedTime = now() - profilerStartTime;
-    fiber.actualDuration += elapsedTime;
-    // We don't update the selfBaseDuration here because we errored.
-    profilerStartTime = -1;
-  }
+  stopAndRecordDuration(fiber, false);
 }
 
 export function recordEffectDuration(fiber: Fiber): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
-    return;
-  }
-
-  if (profilerStartTime >= 0) {
+  if (enableProfilerTimer && enableProfilerCommitHooks && profilerStartTime >= 0) {
     const endTime = now();
-    const elapsedTime = endTime - profilerStartTime;
-
+    const elapsed = endTime - profilerStartTime;
     profilerStartTime = -1;
-
-    // Store duration on the next nearest Profiler ancestor
-    // Or the root (for the DevTools Profiler to read)
-    profilerEffectDuration += elapsedTime;
-    componentEffectDuration += elapsedTime;
-
-    // Keep track of the last end time of the effects.
+    profilerEffectDuration += elapsed;
+    componentEffectDuration += elapsed;
     componentEffectEndTime = endTime;
   }
 }
 
 export function recordEffectError(errorInfo: CapturedValue<mixed>): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return;
   }
   if (componentEffectErrors === null) {
@@ -672,25 +564,18 @@ export function resetCommitErrors(): void {
 }
 
 export function startEffectTimer(): void {
-  if (!enableProfilerTimer || !enableProfilerCommitHooks) {
+  if (!(enableProfilerTimer && enableProfilerCommitHooks)) {
     return;
   }
   profilerStartTime = now();
   if (componentEffectStartTime < 0) {
-    // Keep track of the first time we start an effect as the component's effect start time.
     componentEffectStartTime = profilerStartTime;
   }
 }
 
 export function transferActualDuration(fiber: Fiber): void {
-  // Transfer time spent rendering these children so we don't lose it
-  // after we rerender. This is used as a helper in special cases
-  // where we should count the work of multiple passes.
-  let child = fiber.child;
-  while (child) {
-    // $FlowFixMe[unsafe-addition] addition with possible null/undefined value
-    fiber.actualDuration += child.actualDuration;
-    child = child.sibling;
+  for (let child = fiber.child; child; child = child.sibling) {
+    (fiber as any).actualDuration += (child.actualDuration as any);
   }
 }
 

@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support microtasks
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support microtasks. ' +
@@ -18,6 +16,5 @@ function shim(...args: any): empty {
   );
 }
 
-// Test selectors (when unsupported)
 export const supportsMicrotasks: boolean = false;
 export const scheduleMicrotask = shim;

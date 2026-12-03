@@ -1,12 +1,4 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
+// @flow
 import type {ReactDebugInfo} from './ReactTypes';
 
 export type ReactElement = {
@@ -15,11 +7,9 @@ export type ReactElement = {
   key: any,
   ref: any,
   props: any,
-  // __DEV__ or for string refs
-  _owner: any,
-
-  // __DEV__
-  _store: {validated: 0 | 1 | 2, ...}, // 0: not validated, 1: validated, 2: force fail
+  _owner: any, // DEV only
+  // DEV only; validated is 0 (not validated), 1 (validated) or 2 (force fail)
+  _store: {validated: 0 | 1 | 2, ...},
   _debugInfo: null | ReactDebugInfo,
   _debugStack: Error,
   _debugTask: null | ConsoleTask,

@@ -1,232 +1,137 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
 import isAttributeNameSafe from '../shared/isAttributeNameSafe';
 import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import {getFiberCurrentPropsFromNode} from './ReactDOMComponentTree';
 import {trackHostMutation} from 'react-reconciler/src/ReactFiberMutationTracking';
 
-/**
- * Get the value for a attribute on a node. Only used in DEV for SSR validation.
- * The third argument is used as a hint of what the expected value is. Some
- * attributes have multiple equivalent values.
- */
-export function getValueForAttribute(
-  node: Element,
-  name: string,
-  expected: mixed,
-): mixed {
+function isOmittedType(value) {
+  const type = typeof value;
+  return value === null || type === 'undefined' || type === 'function' || type === 'symbol';
+}
+
+// The attributes that take booleans as the strings "true" and "false".
+function isDataOrAria(name) {
+  const prefix = name.toLowerCase().slice(0, 5);
+  return prefix === 'data-' || prefix === 'aria-';
+}
+
+// Browsers hide the nonce attribute under a CSP, so that one is read from the property.
+function readAttribute(node, name) {
+  return name.toLowerCase() === 'nonce' ? node.nonce : node.getAttribute(name);
+}
+
+function sameAsExpected(value, expected, name) {
+  if (__DEV__) {
+    checkAttributeStringCoercion(expected, name);
+  }
+  return value === '' + expected;
+}
+
+// DEV only, for hydration diffs. Returns `expected` itself when the DOM has what setting
+// `expected` would have produced, else the attribute's value (null when absent).
+export function getValueForAttribute(node, name, expected) {
   if (__DEV__) {
     if (!isAttributeNameSafe(name)) {
       return;
     }
     if (!node.hasAttribute(name)) {
-      // shouldRemoveAttribute
-      switch (typeof expected) {
-        case 'function':
-        case 'symbol':
-          return expected;
-        case 'boolean': {
-          const prefix = name.toLowerCase().slice(0, 5);
-          if (prefix !== 'data-' && prefix !== 'aria-') {
-            return expected;
-          }
-        }
+      const type = typeof expected;
+      if (type === 'function' || type === 'symbol' || (type === 'boolean' && !isDataOrAria(name))) {
+        return expected;
       }
       return expected === undefined ? undefined : null;
     }
-    // When CSP is enabled, browsers hide the nonce attribute
-    // so we need to access the nonce property directly
-    // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cryptographicnonce
-    const isNonce = name.toLowerCase() === 'nonce';
-    const value = isNonce ? (node as any).nonce : node.getAttribute(name);
-    if (__DEV__) {
-      checkAttributeStringCoercion(expected, name);
-    }
-    if (value === '' + (expected as any)) {
-      return expected;
-    }
-    return value;
+    const value = readAttribute(node, name);
+    return sameAsExpected(value, expected, name) ? expected : value;
   }
 }
 
-export function getValueForAttributeOnCustomComponent(
-  node: Element,
-  name: string,
-  expected: mixed,
-): mixed {
+export function getValueForAttributeOnCustomComponent(node, name, expected) {
   if (__DEV__) {
     if (!isAttributeNameSafe(name)) {
       return;
     }
     if (!node.hasAttribute(name)) {
-      // shouldRemoveAttribute
-      switch (typeof expected) {
-        case 'symbol':
-        case 'object':
-          // Symbols and objects are ignored when they're emitted so
-          // it would be expected that they end up not having an attribute.
-          return expected;
-        case 'function':
-          return expected;
-        case 'boolean':
-          if (expected === false) {
-            return expected;
-          }
+      const type = typeof expected;
+      if (type === 'symbol' || type === 'object' || type === 'function' || expected === false) {
+        return expected;
       }
       return expected === undefined ? undefined : null;
     }
-    // When CSP is enabled, browsers hide the nonce attribute
-    // so we need to access the nonce property directly
-    // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cryptographicnonce
-    const isNonce = name.toLowerCase() === 'nonce';
-    const value = isNonce ? (node as any).nonce : node.getAttribute(name);
-
+    const value = readAttribute(node, name);
     if (value === '' && expected === true) {
       return true;
     }
-
-    if (__DEV__) {
-      checkAttributeStringCoercion(expected, name);
-    }
-    if (value === '' + (expected as any)) {
-      return expected;
-    }
-    return value;
+    return sameAsExpected(value, expected, name) ? expected : value;
   }
 }
 
-export function setValueForAttribute(
-  node: Element,
-  name: string,
-  value: mixed,
-) {
+function writeAttribute(node, namespace, name, value, omit) {
+  if (omit) {
+    node.removeAttribute(name);
+    return;
+  }
+  if (__DEV__) {
+    checkAttributeStringCoercion(value, name);
+  }
+  if (namespace === null) {
+    node.setAttribute(name, value);
+  } else {
+    node.setAttributeNS(namespace, name, value);
+  }
+}
+
+export function setValueForAttribute(node, name, value) {
   if (isAttributeNameSafe(name)) {
-    // If the prop isn't in the special list, treat it as a simple attribute.
-    // shouldRemoveAttribute
-    if (value === null) {
-      node.removeAttribute(name);
-      return;
-    }
-    switch (typeof value) {
-      case 'undefined':
-      case 'function':
-      case 'symbol':
-        node.removeAttribute(name);
-        return;
-      case 'boolean': {
-        const prefix = name.toLowerCase().slice(0, 5);
-        if (prefix !== 'data-' && prefix !== 'aria-') {
-          node.removeAttribute(name);
-          return;
-        }
-      }
-    }
-    if (__DEV__) {
-      checkAttributeStringCoercion(value, name);
-    }
-    node.setAttribute(name, value as any);
+    writeAttribute(
+      node,
+      null,
+      name,
+      value,
+      isOmittedType(value) || (typeof value === 'boolean' && !isDataOrAria(name)),
+    );
   }
 }
 
-export function setValueForKnownAttribute(
-  node: Element,
-  name: string,
-  value: mixed,
-) {
-  if (value === null) {
-    node.removeAttribute(name);
-    return;
-  }
-  switch (typeof value) {
-    case 'undefined':
-    case 'function':
-    case 'symbol':
-    case 'boolean': {
-      node.removeAttribute(name);
-      return;
-    }
-  }
-  if (__DEV__) {
-    checkAttributeStringCoercion(value, name);
-  }
-  node.setAttribute(name, value as any);
+export function setValueForKnownAttribute(node, name, value) {
+  writeAttribute(node, null, name, value, isOmittedType(value) || typeof value === 'boolean');
 }
 
-export function setValueForNamespacedAttribute(
-  node: Element,
-  namespace: string,
-  name: string,
-  value: mixed,
-) {
-  if (value === null) {
-    node.removeAttribute(name);
-    return;
-  }
-  switch (typeof value) {
-    case 'undefined':
-    case 'function':
-    case 'symbol':
-    case 'boolean': {
-      node.removeAttribute(name);
-      return;
-    }
-  }
-  if (__DEV__) {
-    checkAttributeStringCoercion(value, name);
-  }
-  node.setAttributeNS(namespace, name, value as any);
+export function setValueForNamespacedAttribute(node, namespace, name, value) {
+  writeAttribute(node, namespace, name, value, isOmittedType(value) || typeof value === 'boolean');
 }
 
-export function setValueForPropertyOnCustomComponent(
-  node: Element,
-  name: string,
-  value: mixed,
-) {
+export function setValueForPropertyOnCustomComponent(node, name, value) {
   if (name[0] === 'o' && name[1] === 'n') {
+    // on* props are event listeners: onfoo listens to "foo", onfooCapture in the capture phase.
     const useCapture = name.endsWith('Capture');
     const eventName = name.slice(2, useCapture ? name.length - 7 : undefined);
 
     const prevProps = getFiberCurrentPropsFromNode(node);
-    // $FlowFixMe[invalid-computed-prop]
     const prevValue = prevProps != null ? prevProps[name] : null;
     if (typeof prevValue === 'function') {
       node.removeEventListener(eventName, prevValue, useCapture);
     }
     if (typeof value === 'function') {
       if (typeof prevValue !== 'function' && prevValue !== null) {
-        // If we previously assigned a non-function type into this node, then
-        // remove it when switching to event listener mode.
-        if (name in (node as any)) {
-          (node as any)[name] = null;
+        // The prop held something else before, which went into a property or an attribute.
+        if (name in node) {
+          node[name] = null;
         } else if (node.hasAttribute(name)) {
           node.removeAttribute(name);
         }
       }
-      // $FlowFixMe[incompatible-type] value can't be casted to EventListener.
-      node.addEventListener(eventName, value as EventListener, useCapture);
+      node.addEventListener(eventName, value, useCapture);
       return;
     }
   }
 
   trackHostMutation();
 
-  if (name in (node as any)) {
-    (node as any)[name] = value;
-    return;
-  }
-
-  if (value === true) {
+  if (name in node) {
+    node[name] = value;
+  } else if (value === true) {
     node.setAttribute(name, '');
-    return;
+  } else {
+    setValueForAttribute(node, name, value);
   }
-
-  // From here, it's the same as any attribute
-  setValueForAttribute(node, name, value);
 }

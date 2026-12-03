@@ -7,9 +7,7 @@
  * @flow
  */
 
-// These are semi-public constants exposed to any third-party renderers.
-// Only expose the minimal subset necessary to implement a host config.
-
+// The part of the reconciler's constants that third-party host configs may use.
 export {
   NoEventPriority,
   DiscreteEventPriority,

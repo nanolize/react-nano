@@ -7,14 +7,13 @@
  * @flow
  */
 
-import type {ReactContext, ReactConsumerType} from 'shared/ReactTypes';
+import type {ReactComponentInfo} from 'shared/ReactTypes';
 import type {Fiber} from './ReactInternalTypes';
 
 import {
   enableLegacyHidden,
   enableViewTransition,
 } from 'shared/ReactFeatureFlags';
-
 import {
   FunctionComponent,
   ClassComponent,
@@ -47,82 +46,38 @@ import {
 } from 'react-reconciler/src/ReactWorkTags';
 import getComponentNameFromType from 'shared/getComponentNameFromType';
 import {REACT_STRICT_MODE_TYPE} from 'shared/ReactSymbols';
-import type {ReactComponentInfo} from '../../shared/ReactTypes';
 
-// Keep in sync with shared/getComponentNameFromType
-function getWrappedName(
-  outerType: mixed,
-  innerType: any,
-  wrapperName: string,
-): string {
-  const functionName = innerType.displayName || innerType.name || '';
-  return (
-    (outerType as any).displayName ||
-    (functionName !== '' ? `${wrapperName}(${functionName})` : wrapperName)
-  );
-}
-
-// Keep in sync with shared/getComponentNameFromType
-function getContextName(type: ReactContext<any>) {
-  return type.displayName || 'Context';
-}
+const contextName = (context: any): string => context.displayName || 'Context';
 
 export function getComponentNameFromOwner(
   owner: Fiber | ReactComponentInfo,
 ): string | null {
-  if (typeof owner.tag === 'number') {
-    return getComponentNameFromFiber(owner as any);
-  }
-  if (typeof owner.name === 'string') {
-    return owner.name;
-  }
-  return null;
+  return typeof owner.tag === 'number'
+    ? getComponentNameFromFiber(owner as any)
+    : typeof owner.name === 'string'
+      ? owner.name
+      : null;
 }
 
+// Agrees with shared/getComponentNameFromType wherever both can name a type.
 export default function getComponentNameFromFiber(fiber: Fiber): string | null {
-  const {tag, type} = fiber;
-  switch (tag) {
+  const type = fiber.type;
+  const parent = fiber.return;
+  switch (fiber.tag) {
     case ActivityComponent:
       return 'Activity';
     case CacheComponent:
       return 'Cache';
-    case ContextConsumer:
-      const consumer: ReactConsumerType<any> = type as any;
-      return getContextName(consumer._context) + '.Consumer';
-    case ContextProvider:
-      const context: ReactContext<any> = type as any;
-      return getContextName(context);
     case DehydratedFragment:
       return 'DehydratedFragment';
-    case ForwardRef:
-      return getWrappedName(type, type.render, 'ForwardRef');
     case Fragment:
       return 'Fragment';
-    case HostHoistable:
-    case HostSingleton:
-    case HostComponent:
-      // Host component type is the display name (e.g. "div", "View")
-      return type;
     case HostPortal:
       return 'Portal';
     case HostRoot:
       return 'Root';
     case HostText:
       return 'Text';
-    case LazyComponent:
-      // Name comes from the type in this case; we don't have a tag.
-      return getComponentNameFromType(type);
-    case Mode:
-      if (type === REACT_STRICT_MODE_TYPE) {
-        // Don't be less specific than shared/getComponentNameFromType
-        return 'StrictMode';
-      }
-      return 'Mode';
-    case OffscreenComponent:
-      if (fiber.return !== null) {
-        return getComponentNameFromFiber(fiber.return);
-      }
-      return null;
     case Profiler:
       return 'Profiler';
     case ScopeComponent:
@@ -134,47 +89,55 @@ export default function getComponentNameFromFiber(fiber: Fiber): string | null {
     case TracingMarkerComponent:
       return 'TracingMarker';
     case ViewTransitionComponent:
-      if (enableViewTransition) {
-        return 'ViewTransition';
-      }
-      break;
-    // The display name for these tags come from the user-provided type:
+      return enableViewTransition ? 'ViewTransition' : null;
+    case LegacyHiddenComponent:
+      return enableLegacyHidden ? 'LegacyHidden' : null;
+    case Mode:
+      return type === REACT_STRICT_MODE_TYPE ? 'StrictMode' : 'Mode';
+    case ContextConsumer:
+      return contextName(type._context) + '.Consumer';
+    case ContextProvider:
+      return contextName(type);
+    case ForwardRef: {
+      const render = type.render;
+      const inner = render.displayName || render.name || '';
+      return (
+        type.displayName ||
+        (inner !== '' ? `ForwardRef(${inner})` : 'ForwardRef')
+      );
+    }
+    case HostHoistable:
+    case HostSingleton:
+    case HostComponent:
+      return type;
+    case LazyComponent:
+      return getComponentNameFromType(type);
+    case OffscreenComponent:
+      return parent !== null ? getComponentNameFromFiber(parent) : null;
     case ClassComponent:
     case FunctionComponent:
     case MemoComponent:
     case SimpleMemoComponent:
-      if (typeof type === 'function') {
-        return (type as any).displayName || type.name || null;
-      }
-      if (typeof type === 'string') {
-        return type;
-      }
-      break;
-    case LegacyHiddenComponent:
-      if (enableLegacyHidden) {
-        return 'LegacyHidden';
-      }
-      break;
-    case Throw: {
+      return typeof type === 'function'
+        ? type.displayName || type.name || null
+        : typeof type === 'string'
+          ? type
+          : null;
+    case Throw:
       if (__DEV__) {
-        // For an error in child position we use the name of the inner most parent component.
-        // Whether a Server Component or the parent Fiber.
+        // An error thrown in child position is named after the innermost named Server
+        // Component that produced the child, or else after the parent fiber.
         const debugInfo = fiber._debugInfo;
         if (debugInfo != null) {
           for (let i = debugInfo.length - 1; i >= 0; i--) {
-            if (typeof debugInfo[i].name === 'string') {
-              return debugInfo[i].name;
+            const name = debugInfo[i].name;
+            if (typeof name === 'string') {
+              return name;
             }
           }
         }
-        if (fiber.return === null) {
-          return null;
-        }
-        return getComponentNameFromFiber(fiber.return);
+        return parent !== null ? getComponentNameFromFiber(parent) : null;
       }
-      return null;
-    }
   }
-
   return null;
 }

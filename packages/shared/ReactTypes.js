@@ -1,12 +1,4 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
+// @flow
 import type {ReactOptimisticKey} from './ReactSymbols';
 
 export type {ReactOptimisticKey};
@@ -22,11 +14,8 @@ export type ReactNode =
   | ReactConsumer<any>;
 
 export type ReactEmpty = null | void | boolean;
-
 export type ReactFragment = ReactEmpty | Iterable<React$Node>;
-
 export type ReactNodeList = ReactEmpty | React$Node;
-
 export type ReactText = string | number;
 
 export type ReactProvider<T> = {
@@ -34,39 +23,30 @@ export type ReactProvider<T> = {
   type: ReactContext<T>,
   key: ReactKey,
   ref: null,
-  props: {
-    value: T,
-    children?: ReactNodeList,
-  },
+  props: {value: T, children?: ReactNodeList},
 };
 
-export type ReactConsumerType<T> = {
-  $$typeof: symbol | number,
-  _context: ReactContext<T>,
-};
+export type ReactConsumerType<T> = {$$typeof: symbol | number, _context: ReactContext<T>};
 
 export type ReactConsumer<T> = {
   $$typeof: symbol | number,
   type: ReactConsumerType<T>,
   key: ReactKey,
   ref: null,
-  props: {
-    children: (value: T) => ReactNodeList,
-  },
+  props: {children: (value: T) => ReactNodeList},
 };
 
 export type ReactContext<T> = {
   $$typeof: symbol | number,
   Consumer: ReactConsumerType<T>,
   Provider: ReactContext<T>,
+  // The primary renderer's value and the secondary one's (Fabric, ART).
   _currentValue: T,
   _currentValue2: T,
   _threadCount: number,
   // DEV only
   _currentRenderer?: Object | null,
   _currentRenderer2?: Object | null,
-  // This value may be added by application code
-  // to improve DEV tooling display names
   displayName?: string,
 };
 
@@ -75,23 +55,14 @@ export type ReactPortal = {
   key: ReactKey,
   containerInfo: any,
   children: ReactNodeList,
-  // TODO: figure out the API for cross-renderer implementation.
   implementation: any,
 };
 
-export type RefObject = {
-  current: any,
-};
+export type RefObject = {current: any};
 
-export type ReactScope = {
-  $$typeof: symbol | number,
-};
+export type ReactScope = {$$typeof: symbol | number};
 
-export type ReactScopeQuery = (
-  type: string,
-  props: {[string]: mixed},
-  instance: mixed,
-) => boolean;
+export type ReactScopeQuery = (type: string, props: {[string]: mixed}, instance: mixed) => boolean;
 
 export type ReactScopeInstance = {
   DO_NOT_USE_queryAllNodes(ReactScopeQuery): null | Array<Object>,
@@ -100,49 +71,33 @@ export type ReactScopeInstance = {
   getChildContextValues: <T>(context: ReactContext<T>) => Array<T>,
 };
 
-// The subset of a Thenable required by things thrown by Suspense.
-// This doesn't require a value to be passed to either handler.
 export interface Wakeable {
   then(onFulfill: () => mixed, onReject: () => mixed): void | Wakeable;
 }
 
-// The subset of a Promise that React APIs rely on. This resolves a value.
-// This doesn't require a return value neither from the handler nor the
-// then function.
 interface ThenableImpl<T> {
-  then(
-    onFulfill: (value: T) => mixed,
-    onReject: (error: mixed) => mixed,
-  ): void | Wakeable;
+  then(onFulfill: (value: T) => mixed, onReject: (error: mixed) => mixed): void | Wakeable;
   displayName?: string;
+  _debugInfo?: null | ReactDebugInfo;
 }
 interface UntrackedThenable<T> extends ThenableImpl<T> {
   status?: void;
-  _debugInfo?: null | ReactDebugInfo;
 }
-
 export interface PendingThenable<T> extends ThenableImpl<T> {
   status: 'pending';
-  _debugInfo?: null | ReactDebugInfo;
 }
-
+// Doesn't keep a Flight stream open.
 export interface WeakPendingThenable<T> extends ThenableImpl<T> {
   status: 'pending_weak';
-  _debugInfo?: null | ReactDebugInfo;
 }
-
 export interface FulfilledThenable<T> extends ThenableImpl<T> {
   status: 'fulfilled';
   value: T;
-  _debugInfo?: null | ReactDebugInfo;
 }
-
 export interface RejectedThenable<T> extends ThenableImpl<T> {
   status: 'rejected';
   reason: mixed;
-  _debugInfo?: null | ReactDebugInfo;
 }
-
 export type Thenable<T> =
   | UntrackedThenable<T>
   | PendingThenable<T>
@@ -151,19 +106,9 @@ export type Thenable<T> =
   | RejectedThenable<T>;
 
 export type ReactRecoverableReason = string | (() => mixed);
+export type ReactRecoverable = {$$typeof: symbol, _reason: ReactRecoverableReason | void};
 
-// A recoverable lets an intermediate renderer defer a subtree to a downstream
-// renderer. It does not produce a value: a renderer either continues through
-// it or interrupts the current render so that a later renderer can recover the
-// subtree. The reason is initialized only by a renderer that defers the work.
-export type ReactRecoverable = {
-  $$typeof: symbol,
-  _reason: ReactRecoverableReason | void,
-};
-
-export type StartTransitionOptions = {
-  name?: string,
-};
+export type StartTransitionOptions = {name?: string};
 
 export type Usable<T> = Thenable<T> | ReactContext<T> | ReactRecoverable;
 
@@ -176,53 +121,30 @@ export type ReactCustomFormAction = {
   data?: null | FormData,
 };
 
-// This is an opaque type returned by decodeFormState on the server, but it's
-// defined in this shared file because the same type is used by React on
-// the client.
-export type ReactFormState<S, ReferenceId> = [
-  S /* actual state value */,
-  string /* key path */,
-  ReferenceId /* Server Reference ID */,
-  number /* number of bound arguments */,
-];
+// [state, key path, Server Reference ID, number of bound arguments]
+export type ReactFormState<S, ReferenceId> = [S, string, ReferenceId, number];
 
-// Intrinsic GestureProvider. This type varies by Environment whether a particular
-// renderer supports it.
 export type GestureProvider = any;
+export type GestureOptions = {rangeStart?: number, rangeEnd?: number};
+export type GestureOptionsRequired = {rangeStart: number, rangeEnd: number};
 
-export type GestureOptions = {
-  rangeStart?: number,
-  rangeEnd?: number,
-};
-
+// What `await` gives: the first argument of a callable then(), unwrapped recursively.
 export type Awaited<T> = T extends null | void
-  ? T // special case for `null | undefined` when not in `--strictNullChecks` mode
-  : T extends Object // `await` only unwraps object types with a callable then. Non-object types are not unwrapped.
-    ? T extends {then(onfulfilled: infer F): any} // thenable, extracts the first argument to `then()`
-      ? F extends (value: infer V) => any // if the argument to `then` is callable, extracts the argument
-        ? Awaited<V> // recursively unwrap the value
-        : empty // the argument to `then` was not callable.
-      : T // argument was not an object
-    : T; // non-thenable
+  ? T
+  : T extends Object
+    ? T extends {then(onfulfilled: infer F): any}
+      ? F extends (value: infer V) => any
+        ? Awaited<V>
+        : empty
+      : T
+    : T;
 
-export type ReactCallSite = [
-  string, // function name
-  string, // file name TODO: model nested eval locations as nested arrays
-  number, // line number
-  number, // column number
-  number, // enclosing line number
-  number, // enclosing column number
-  boolean, // async resume
-];
-
+// [function name, file name, line, column, enclosing line, enclosing column, async resume]
+export type ReactCallSite = [string, string, number, number, number, number, boolean];
 export type ReactStackTrace = Array<ReactCallSite>;
 
-export type ReactFunctionLocation = [
-  string, // function name
-  string, // file name TODO: model nested eval locations as nested arrays
-  number, // enclosing line number
-  number, // enclosing column number
-];
+// [function name, file name, enclosing line, enclosing column]
+export type ReactFunctionLocation = [string, string, number, number];
 
 export type ReactComponentInfo = {
   +name: string,
@@ -231,19 +153,15 @@ export type ReactComponentInfo = {
   +owner?: null | ReactComponentInfo,
   +stack?: null | ReactStackTrace,
   +props?: null | {[name: string]: mixed},
-  // Stashed Data for the Specific Execution Environment. Not part of the transport protocol
+  // The following are DEV only.
   +debugStack?: null | Error,
   +debugTask?: null | ConsoleTask,
   debugLocation?: null | Error,
 };
 
-export type ReactEnvironmentInfo = {
-  +env: string,
-};
+export type ReactEnvironmentInfo = {+env: string};
 
-export type ReactErrorInfoProd = {
-  +digest: string,
-};
+export type ReactErrorInfoProd = {+digest: string};
 
 export type JSONValue =
   | string
@@ -266,34 +184,29 @@ export type ReactErrorInfoDev = {
 
 export type ReactErrorInfo = ReactErrorInfoProd | ReactErrorInfoDev;
 
-// The point where the Async Info started which might not be the same place it was awaited.
 export type ReactIOInfo = {
-  +name: string, // the name of the async function being called (e.g. "fetch")
-  +start: number, // the start time
-  +end: number, // the end time (this might be different from the time the await was unblocked)
-  +byteSize?: number, // the byte size of this resource across the network. (should only be included if affecting the client.)
-  +value?: null | Promise<mixed>, // the Promise that was awaited if any, may be rejected
-  +env?: string, // the environment where this I/O was spawned.
+  +name: string, // of the async function that was called, such as "fetch"
+  +start: number,
+  +end: number, // may differ from when the await was unblocked
+  +byteSize?: number, // over the network; only where it affects the client
+  +value?: null | Promise<mixed>, // what was awaited, possibly rejected
+  +env?: string, // where the I/O was spawned
   +owner?: null | ReactComponentInfo,
   +stack?: null | ReactStackTrace,
-  // Stashed Data for the Specific Execution Environment. Not part of the transport protocol
   +debugStack?: null | Error,
   +debugTask?: null | ConsoleTask,
 };
 
 export type ReactAsyncInfo = {
   +awaited: ReactIOInfo,
-  +env?: string, // the environment where this was awaited. This might not be the same as where it was spawned.
+  +env?: string, // where it was awaited, which may not be where it was spawned
   +owner?: null | ReactComponentInfo,
   +stack?: null | ReactStackTrace,
-  // Stashed Data for the Specific Execution Environment. Not part of the transport protocol
   +debugStack?: null | Error,
   +debugTask?: null | ConsoleTask,
 };
 
-export type ReactTimeInfo = {
-  +time: number, // performance.now
-};
+export type ReactTimeInfo = {+time: number}; // performance.now
 
 export type ReactDebugInfoEntry =
   | ReactComponentInfo
@@ -303,24 +216,25 @@ export type ReactDebugInfoEntry =
 
 export type ReactDebugInfo = Array<ReactDebugInfoEntry>;
 
-// Intrinsic ViewTransitionInstance. This type varies by Environment whether a particular
-// renderer supports it.
 export type ViewTransitionInstance = any;
 
 export type ViewTransitionClassPerType = {
   [transitionType: 'default' | string]: 'none' | 'auto' | string,
 };
 
-export type ViewTransitionClass =
-  | 'none'
-  | 'auto'
-  | string
-  | ViewTransitionClassPerType;
+export type ViewTransitionClass = 'none' | 'auto' | string | ViewTransitionClassPerType;
 
-export type GestureOptionsRequired = {
-  rangeStart: number,
-  rangeEnd: number,
-};
+type ViewTransitionEvent = (
+  instance: ViewTransitionInstance,
+  types: Array<string>,
+) => void | (() => void);
+
+type ViewTransitionGestureEvent = (
+  timeline: GestureProvider,
+  options: GestureOptionsRequired,
+  instance: ViewTransitionInstance,
+  types: Array<string>,
+) => void | (() => void);
 
 export type ViewTransitionProps = {
   name?: string,
@@ -332,66 +246,18 @@ export type ViewTransitionProps = {
   update?: ViewTransitionClass,
   parentEnter?: ViewTransitionClass,
   parentExit?: ViewTransitionClass,
-  onEnter?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onExit?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onParentEnter?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onParentExit?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onShare?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onUpdate?: (
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureEnter?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureExit?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureParentEnter?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureParentExit?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureShare?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
-  onGestureUpdate?: (
-    timeline: GestureProvider,
-    options: GestureOptionsRequired,
-    instance: ViewTransitionInstance,
-    types: Array<string>,
-  ) => void | (() => void),
+  onEnter?: ViewTransitionEvent,
+  onExit?: ViewTransitionEvent,
+  onParentEnter?: ViewTransitionEvent,
+  onParentExit?: ViewTransitionEvent,
+  onShare?: ViewTransitionEvent,
+  onUpdate?: ViewTransitionEvent,
+  onGestureEnter?: ViewTransitionGestureEvent,
+  onGestureExit?: ViewTransitionGestureEvent,
+  onGestureParentEnter?: ViewTransitionGestureEvent,
+  onGestureParentExit?: ViewTransitionGestureEvent,
+  onGestureShare?: ViewTransitionGestureEvent,
+  onGestureUpdate?: ViewTransitionGestureEvent,
 };
 
 export type ActivityProps = {
@@ -403,10 +269,7 @@ export type ActivityProps = {
 export type SuspenseProps = {
   children?: ReactNodeList,
   fallback?: ReactNodeList,
-
-  // TODO: Add "unstable_" prefix?
   suspenseCallback?: (Set<Wakeable> | null) => mixed,
-
   unstable_avoidThisFallback?: boolean,
   defer?: boolean,
   name?: string,
@@ -422,18 +285,10 @@ export type SuspenseListRevealOrder =
 
 export type SuspenseListTailMode = 'visible' | 'collapsed' | 'hidden' | void;
 
-// A SuspenseList row cannot include a nested Array since it's an easy mistake to not realize it
-// is treated as a single row. A Fragment can be used to intentionally have multiple children as
-// a single row.
-type SuspenseListRow = Exclude<
-  ReactNodeList,
-  Iterable<React$Node> | AsyncIterable<React$Node>,
->;
+type SuspenseListRow = Exclude<ReactNodeList, Iterable<React$Node> | AsyncIterable<React$Node>>;
 
 type DirectionalSuspenseListProps = {
-  // Directional SuspenseList are defined by an array of children or multiple slots to JSX
-  // It does not allow a single element child.
-  children?: Iterable<SuspenseListRow> | AsyncIterable<SuspenseListRow>, // Note: AsyncIterable is experimental.
+  children?: Iterable<SuspenseListRow> | AsyncIterable<SuspenseListRow>, // async is experimental
   revealOrder: 'forwards' | 'backwards' | 'unstable_legacy-backwards',
   tail?: SuspenseListTailMode,
 };
@@ -444,18 +299,11 @@ type NonDirectionalSuspenseListProps = {
   tail?: void,
 };
 
-export type SuspenseListProps =
-  | DirectionalSuspenseListProps
-  | NonDirectionalSuspenseListProps;
+export type SuspenseListProps = DirectionalSuspenseListProps | NonDirectionalSuspenseListProps;
 
-export type TracingMarkerProps = {
-  name: string,
-  children?: ReactNodeList,
-};
+export type TracingMarkerProps = {name: string, children?: ReactNodeList};
 
-export type CacheProps = {
-  children?: ReactNodeList,
-};
+export type CacheProps = {children?: ReactNodeList};
 
 export type ProfilerPhase = 'mount' | 'update' | 'nested-update';
 

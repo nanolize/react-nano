@@ -1,19 +1,3 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {DOMEventName} from '../events/DOMEventNames';
-import type {ReactScopeInstance} from 'shared/ReactTypes';
-import type {
-  ReactDOMEventHandle,
-  ReactDOMEventHandleListener,
-} from './ReactDOMEventHandleTypes';
-
 import {allNativeEvents} from '../events/EventRegistry';
 import {
   getEventHandlerListeners,
@@ -23,127 +7,57 @@ import {
 } from './ReactDOMComponentTree';
 import {ELEMENT_NODE} from './HTMLNodeType';
 import {listenToNativeEventForNonManagedEventTarget} from '../events/DOMPluginEventSystem';
-
 import {
   enableScopeAPI,
   enableCreateEventHandleAPI,
 } from 'shared/ReactFeatureFlags';
-import typeof {SyntheticEvent} from '../events/SyntheticEvent';
 
-type EventHandleOptions = {
-  capture?: boolean,
-};
-
-function isValidEventTarget(target: EventTarget | ReactScopeInstance): boolean {
-  return typeof (target as Object).addEventListener === 'function';
-}
-
-function isReactScope(target: EventTarget | ReactScopeInstance): boolean {
-  return typeof (target as Object).getChildContextValues === 'function';
-}
-
-function createEventHandleListener(
-  type: DOMEventName,
-  isCapturePhaseListener: boolean,
-  callback: SyntheticEvent => void,
-): ReactDOMEventHandleListener {
-  return {
-    callback,
-    capture: isCapturePhaseListener,
-    type,
-  };
-}
-
-function registerReactDOMEvent(
-  target: EventTarget | ReactScopeInstance,
-  domEventName: DOMEventName,
-  isCapturePhaseListener: boolean,
-): void {
-  if ((target as any).nodeType === ELEMENT_NODE) {
-    // Do nothing. We already attached all root listeners.
-  } else if (enableScopeAPI && isReactScope(target)) {
-    // Do nothing. We already attached all root listeners.
-  } else if (isValidEventTarget(target)) {
-    const eventTarget = target as any as EventTarget;
-    // These are valid event targets, but they are also
-    // non-managed React nodes.
-    listenToNativeEventForNonManagedEventTarget(
-      domEventName,
-      isCapturePhaseListener,
-      eventTarget,
-    );
-  } else {
+export function createEventHandle(type, options) {
+  if (!enableCreateEventHandleAPI) {
+    return null;
+  }
+  if (!allNativeEvents.has(type)) {
     throw new Error(
-      'ReactDOM.createEventHandle: setter called on an invalid ' +
-        'target. Provide a valid EventTarget or an element managed by React.',
+      `Cannot call unstable_createEventHandle with "${type}", as it is not an event known to React.`,
     );
   }
-}
+  const capture =
+    options != null && typeof options.capture === 'boolean'
+      ? options.capture
+      : false;
 
-export function createEventHandle(
-  type: string,
-  options?: EventHandleOptions,
-): ReactDOMEventHandle {
-  if (enableCreateEventHandleAPI) {
-    const domEventName = type as any as DOMEventName;
-
-    // We cannot support arbitrary native events with eager root listeners
-    // because the eager strategy relies on knowing the whole list ahead of time.
-    // If we wanted to support this, we'd have to add code to keep track
-    // (or search) for all portal and root containers, and lazily add listeners
-    // to them whenever we see a previously unknown event. This seems like a lot
-    // of complexity for something we don't even have a particular use case for.
-    // Unfortunately, the downside of this invariant is that *removing* a native
-    // event from the list of known events has now become a breaking change for
-    // any code relying on the createEventHandle API.
-    if (!allNativeEvents.has(domEventName)) {
+  const eventHandle = (target, callback) => {
+    if (typeof callback !== 'function') {
       throw new Error(
-        `Cannot call unstable_createEventHandle with "${domEventName}", as it is not an event known to React.`,
+        'ReactDOM.createEventHandle: setter called with an invalid ' +
+          'callback. The callback must be a function.',
       );
     }
-
-    let isCapturePhaseListener = false;
-    if (options != null) {
-      const optionsCapture = options.capture;
-      if (typeof optionsCapture === 'boolean') {
-        isCapturePhaseListener = optionsCapture;
+    if (!doesTargetHaveEventHandle(target, eventHandle)) {
+      addEventHandleToTarget(target, eventHandle);
+      // Elements and scopes are reached through the root's delegated listeners.
+      const isManaged =
+        target.nodeType === ELEMENT_NODE ||
+        (enableScopeAPI && typeof target.getChildContextValues === 'function');
+      if (!isManaged) {
+        if (typeof target.addEventListener !== 'function') {
+          throw new Error(
+            'ReactDOM.createEventHandle: setter called on an invalid ' +
+              'target. Provide a valid EventTarget or an element managed by React.',
+          );
+        }
+        listenToNativeEventForNonManagedEventTarget(type, capture, target);
       }
     }
-
-    const eventHandle: ReactDOMEventHandle = (
-      target: EventTarget | ReactScopeInstance,
-      callback: SyntheticEvent => void,
-    ) => {
-      if (typeof callback !== 'function') {
-        throw new Error(
-          'ReactDOM.createEventHandle: setter called with an invalid ' +
-            'callback. The callback must be a function.',
-        );
-      }
-
-      if (!doesTargetHaveEventHandle(target, eventHandle)) {
-        addEventHandleToTarget(target, eventHandle);
-        registerReactDOMEvent(target, domEventName, isCapturePhaseListener);
-      }
-      const listener = createEventHandleListener(
-        domEventName,
-        isCapturePhaseListener,
-        callback,
-      );
-      let targetListeners = getEventHandlerListeners(target);
-      if (targetListeners === null) {
-        targetListeners = new Set();
-        setEventHandlerListeners(target, targetListeners);
-      }
-      targetListeners.add(listener);
-      return () => {
-        (targetListeners as any as Set<ReactDOMEventHandleListener>).delete(
-          listener,
-        );
-      };
+    const listener = {callback, capture, type};
+    let listeners = getEventHandlerListeners(target);
+    if (listeners === null) {
+      setEventHandlerListeners(target, (listeners = new Set()));
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
     };
-
-    return eventHandle;
-  }
-  return null as any;
+  };
+  return eventHandle;
 }

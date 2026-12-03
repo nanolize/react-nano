@@ -7,17 +7,6 @@
  * @flow
  */
 
-import type {
-  Instance,
-  TextInstance,
-  ActivityInstance,
-  SuspenseInstance,
-  Container,
-  ChildSet,
-  FragmentInstanceType,
-} from './ReactFiberConfig';
-import type {Fiber, FiberRoot} from './ReactInternalTypes';
-
 import {
   HostRoot,
   HostComponent,
@@ -59,340 +48,204 @@ import {
 } from './ReactFiberConfig';
 import {captureCommitPhaseError} from './ReactFiberWorkLoop';
 import {trackHostMutation} from './ReactFiberMutationTracking';
-
 import {runWithFiberInDEV} from './ReactCurrentFiber';
 import {
   commitNewChildToFragmentInstances,
   getParentFragmentInstances,
 } from './ReactFiberFragmentInstance';
 
-export function commitHostMount(finishedWork: Fiber) {
-  const type = finishedWork.type;
-  const props = finishedWork.memoizedProps;
-  const instance: Instance = finishedWork.stateNode;
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitMount,
-        instance,
-        type,
-        props,
-        finishedWork,
-      );
-    } else {
-      commitMount(instance, type, props, finishedWork);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
+function callFor(fiber, fn, ...args) {
+  if (__DEV__) {
+    runWithFiberInDEV(fiber, fn, ...args);
+  } else {
+    fn(...args);
   }
 }
 
-export function commitHostHydratedInstance(finishedWork: Fiber) {
-  const type = finishedWork.type;
-  const props = finishedWork.memoizedProps;
-  const instance: Instance = finishedWork.stateNode;
+// Calls fn(...args) on behalf of `fiber`. What it throws is captured by the nearest error
+// boundary from `nearestMountedAncestor` up; `mutates` records a host mutation on success.
+function commitHostCall(fiber, nearestMountedAncestor, mutates, fn, ...args) {
   try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitHydratedInstance,
-        instance,
-        type,
-        props,
-        finishedWork,
-      );
-    } else {
-      commitHydratedInstance(instance, type, props, finishedWork);
+    callFor(fiber, fn, ...args);
+    if (mutates) {
+      trackHostMutation();
     }
   } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
+    captureCommitPhaseError(fiber, nearestMountedAncestor, error);
   }
 }
 
-export function commitHostUpdate(
-  finishedWork: Fiber,
-  newProps: any,
-  oldProps: any,
-): void {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitUpdate,
-        finishedWork.stateNode,
-        finishedWork.type,
-        oldProps,
-        newProps,
-        finishedWork,
-      );
-    } else {
-      commitUpdate(
-        finishedWork.stateNode,
-        finishedWork.type,
-        oldProps,
-        newProps,
-        finishedWork,
-      );
-    }
-    // Mutations are tracked manually from within commitUpdate.
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
-}
-
-export function commitHostTextUpdate(
-  finishedWork: Fiber,
-  newText: string,
-  oldText: string,
-) {
-  const textInstance: TextInstance = finishedWork.stateNode;
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitTextUpdate,
-        textInstance,
-        oldText,
-        newText,
-      );
-    } else {
-      commitTextUpdate(textInstance, oldText, newText);
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
-}
-
-export function commitHostResetTextContent(finishedWork: Fiber) {
-  const instance: Instance = finishedWork.stateNode;
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(finishedWork, resetTextContent, instance);
-    } else {
-      resetTextContent(instance);
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
-}
-
-export function commitShowHideSuspenseBoundary(node: Fiber, isHidden: boolean) {
-  try {
-    const instance = node.stateNode;
-    if (isHidden) {
-      if (__DEV__) {
-        runWithFiberInDEV(node, hideDehydratedBoundary, instance);
-      } else {
-        hideDehydratedBoundary(instance);
-      }
-    } else {
-      if (__DEV__) {
-        runWithFiberInDEV(node, unhideDehydratedBoundary, node.stateNode);
-      } else {
-        unhideDehydratedBoundary(node.stateNode);
-      }
-    }
-  } catch (error) {
-    captureCommitPhaseError(node, node.return, error);
-  }
-}
-
-export function commitShowHideHostInstance(node: Fiber, isHidden: boolean) {
-  try {
-    const instance = node.stateNode;
-    if (isHidden) {
-      if (__DEV__) {
-        runWithFiberInDEV(node, hideInstance, instance);
-      } else {
-        hideInstance(instance);
-      }
-    } else {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          node,
-          unhideInstance,
-          node.stateNode,
-          node.memoizedProps,
-        );
-      } else {
-        unhideInstance(node.stateNode, node.memoizedProps);
-      }
-    }
-  } catch (error) {
-    captureCommitPhaseError(node, node.return, error);
-  }
-}
-
-export function commitShowHideHostTextInstance(node: Fiber, isHidden: boolean) {
-  try {
-    const instance = node.stateNode;
-    if (isHidden) {
-      if (__DEV__) {
-        runWithFiberInDEV(node, hideTextInstance, instance);
-      } else {
-        hideTextInstance(instance);
-      }
-    } else {
-      if (__DEV__) {
-        runWithFiberInDEV(
-          node,
-          unhideTextInstance,
-          instance,
-          node.memoizedProps,
-        );
-      } else {
-        unhideTextInstance(instance, node.memoizedProps);
-      }
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(node, node.return, error);
-  }
-}
-
-function isHostParent(fiber: Fiber): boolean {
-  return (
-    fiber.tag === HostComponent ||
-    fiber.tag === HostRoot ||
-    (supportsResources ? fiber.tag === HostHoistable : false) ||
-    (supportsSingletons
-      ? fiber.tag === HostSingleton && isSingletonScope(fiber.type)
-      : false) ||
-    fiber.tag === HostPortal
+export function commitHostMount(finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitMount,
+    finishedWork.stateNode,
+    finishedWork.type,
+    finishedWork.memoizedProps,
+    finishedWork,
   );
 }
 
-function getHostSibling(fiber: Fiber): ?Instance {
-  // We're going to search forward into the tree until we find a sibling host
-  // node. Unfortunately, if multiple insertions are done in a row we have to
-  // search past them. This leads to exponential search for the next sibling.
-  // TODO: Find a more efficient way to do this.
-  let node: Fiber = fiber;
-  siblings: while (true) {
-    // If we didn't find anything, let's try the next sibling.
+export function commitHostHydratedInstance(finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitHydratedInstance,
+    finishedWork.stateNode,
+    finishedWork.type,
+    finishedWork.memoizedProps,
+    finishedWork,
+  );
+}
+
+export function commitHostUpdate(finishedWork, newProps, oldProps) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitUpdate,
+    finishedWork.stateNode,
+    finishedWork.type,
+    oldProps,
+    newProps,
+    finishedWork,
+  );
+}
+
+export function commitHostTextUpdate(finishedWork, newText, oldText) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    true,
+    commitTextUpdate,
+    finishedWork.stateNode,
+    oldText,
+    newText,
+  );
+}
+
+export function commitHostResetTextContent(finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    true,
+    resetTextContent,
+    finishedWork.stateNode,
+  );
+}
+
+export function commitShowHideSuspenseBoundary(node, isHidden) {
+  commitHostCall(
+    node,
+    node.return,
+    false,
+    isHidden ? hideDehydratedBoundary : unhideDehydratedBoundary,
+    node.stateNode,
+  );
+}
+
+function commitShowHide(node, isHidden, mutates, hide, unhide) {
+  if (isHidden) {
+    commitHostCall(node, node.return, mutates, hide, node.stateNode);
+  } else {
+    commitHostCall(
+      node,
+      node.return,
+      mutates,
+      unhide,
+      node.stateNode,
+      node.memoizedProps,
+    );
+  }
+}
+
+export function commitShowHideHostInstance(node, isHidden) {
+  commitShowHide(node, isHidden, false, hideInstance, unhideInstance);
+}
+
+export function commitShowHideHostTextInstance(node, isHidden) {
+  commitShowHide(node, isHidden, true, hideTextInstance, unhideTextInstance);
+}
+
+const isSingletonScopeFiber = fiber =>
+  supportsSingletons &&
+  fiber.tag === HostSingleton &&
+  isSingletonScope(fiber.type);
+
+function isHostParent(fiber) {
+  const tag = fiber.tag;
+  return (
+    tag === HostComponent ||
+    tag === HostRoot ||
+    tag === HostPortal ||
+    (supportsResources && tag === HostHoistable) ||
+    isSingletonScopeFiber(fiber)
+  );
+}
+
+// The host node the placed fiber goes in front of: the first one after it, in document order
+// below the same host parent, that is itself already in place. Null means append.
+function getHostSibling(fiber) {
+  let node = fiber;
+  for (;;) {
     while (node.sibling === null) {
-      if (node.return === null || isHostParent(node.return)) {
-        // If we pop out of the root or hit the parent the fiber we are the
-        // last sibling.
+      const parent = node.return;
+      if (parent === null || isHostParent(parent)) {
         return null;
       }
-      // $FlowFixMe[incompatible-type] found when upgrading Flow
-      node = node.return;
+      node = parent;
     }
     node.sibling.return = node.return;
     node = node.sibling;
+
+    // Look for this sibling's first host node; a subtree that is itself being placed, that is
+    // a portal or a singleton scope, or that is empty holds none we can use.
+    let found = true;
     while (
       node.tag !== HostComponent &&
       node.tag !== HostText &&
       node.tag !== DehydratedFragment
     ) {
-      // If this is a host singleton we go deeper if it's not a special
-      // singleton scope. If it is a singleton scope we skip over it because
-      // you only insert against this scope when you are already inside of it
       if (
-        supportsSingletons &&
-        node.tag === HostSingleton &&
-        isSingletonScope(node.type)
+        isSingletonScopeFiber(node) ||
+        node.flags & Placement ||
+        node.child === null ||
+        node.tag === HostPortal
       ) {
-        continue siblings;
+        found = false;
+        break;
       }
-
-      // If it is not host node and, we might have a host node inside it.
-      // Try to search down until we find one.
-      if (node.flags & Placement) {
-        // If we don't have a child, try the siblings instead.
-        continue siblings;
-      }
-      // If we don't have a child, try the siblings instead.
-      // We also skip portals because they are not part of this host tree.
-      if (node.child === null || node.tag === HostPortal) {
-        continue siblings;
-      } else {
-        node.child.return = node;
-        node = node.child;
-      }
+      node.child.return = node;
+      node = node.child;
     }
-    // Check if this host node is stable or about to be placed.
-    if (!(node.flags & Placement)) {
-      // Found it!
+    if (found && !(node.flags & Placement)) {
       return node.stateNode;
     }
   }
 }
 
-function insertOrAppendPlacementNodeIntoContainer(
-  node: Fiber,
-  before: ?Instance,
-  parent: Container,
-  parentFragmentInstances: null | Array<FragmentInstanceType>,
-): void {
-  const {tag} = node;
-  const isHost = tag === HostComponent || tag === HostText;
-  if (isHost) {
+// Inserts every host node at the top of `node`'s subtree into `parent`, which is a container
+// when `intoContainer` is set and an instance otherwise.
+function insertPlacementNode(
+  node,
+  before,
+  parent,
+  intoContainer,
+  parentFragmentInstances,
+) {
+  const tag = node.tag;
+  if (tag === HostComponent || tag === HostText) {
     const stateNode = node.stateNode;
-    if (before) {
-      insertInContainerBefore(parent, stateNode, before);
-    } else {
-      appendChildToContainer(parent, stateNode);
-    }
-    commitNewChildToFragmentInstances(node, parentFragmentInstances);
-    trackHostMutation();
-    return;
-  } else if (tag === HostPortal) {
-    // If the insertion itself is a portal, then we don't want to traverse
-    // down its children. Instead, we'll get insertions from each child in
-    // the portal directly.
-    return;
-  }
-
-  if (supportsSingletons ? tag === HostSingleton : false) {
-    // The singleton is the fragment child. Its own children are not
-    // attributed to the fragment instances above it.
-    commitNewChildToFragmentInstances(node, parentFragmentInstances);
-    parentFragmentInstances = null;
-    if (isSingletonScope(node.type)) {
-      // This singleton is the parent of deeper nodes and needs to become
-      // the parent for child insertions and appends
-      parent = node.stateNode;
-      before = null;
-    }
-  }
-
-  const child = node.child;
-  if (child !== null) {
-    insertOrAppendPlacementNodeIntoContainer(
-      child,
-      before,
-      parent,
-      parentFragmentInstances,
-    );
-    let sibling = child.sibling;
-    while (sibling !== null) {
-      insertOrAppendPlacementNodeIntoContainer(
-        sibling,
-        before,
-        parent,
-        parentFragmentInstances,
-      );
-      sibling = sibling.sibling;
-    }
-  }
-}
-
-function insertOrAppendPlacementNode(
-  node: Fiber,
-  before: ?Instance,
-  parent: Instance,
-  parentFragmentInstances: null | Array<FragmentInstanceType>,
-): void {
-  const {tag} = node;
-  const isHost = tag === HostComponent || tag === HostText;
-  if (isHost) {
-    const stateNode = node.stateNode;
-    if (before) {
+    if (intoContainer) {
+      if (before) {
+        insertInContainerBefore(parent, stateNode, before);
+      } else {
+        appendChildToContainer(parent, stateNode);
+      }
+    } else if (before) {
       insertBefore(parent, stateNode, before);
     } else {
       appendChild(parent, stateNode);
@@ -400,54 +253,58 @@ function insertOrAppendPlacementNode(
     commitNewChildToFragmentInstances(node, parentFragmentInstances);
     trackHostMutation();
     return;
-  } else if (tag === HostPortal) {
-    // If the insertion itself is a portal, then we don't want to traverse
-    // down its children. Instead, we'll get insertions from each child in
-    // the portal directly.
+  }
+  if (tag === HostPortal) {
+    // The portal's children are placed in the portal's own container.
     return;
   }
 
-  if (supportsSingletons ? tag === HostSingleton : false) {
-    // The singleton is the fragment child. Its own children are not
-    // attributed to the fragment instances above it.
+  if (supportsSingletons && tag === HostSingleton) {
+    // The singleton itself is not inserted, and its children become its own.
     commitNewChildToFragmentInstances(node, parentFragmentInstances);
     parentFragmentInstances = null;
     if (isSingletonScope(node.type)) {
-      // This singleton is the parent of deeper nodes and needs to become
-      // the parent for child insertions and appends
       parent = node.stateNode;
+      if (intoContainer) {
+        before = null;
+      }
     }
   }
 
-  const child = node.child;
-  if (child !== null) {
-    insertOrAppendPlacementNode(child, before, parent, parentFragmentInstances);
-    let sibling = child.sibling;
-    while (sibling !== null) {
-      insertOrAppendPlacementNode(
-        sibling,
-        before,
-        parent,
+  for (let child = node.child; child !== null; child = child.sibling) {
+    insertPlacementNode(
+      child,
+      before,
+      parent,
+      intoContainer,
+      parentFragmentInstances,
+    );
+  }
+}
+
+// Without mutation the host tree is rebuilt elsewhere; only fragment instances learn of the new children.
+function commitImmutablePlacementNodeToFragmentInstances(
+  finishedWork,
+  parentFragmentInstances,
+) {
+  const tag = finishedWork.tag;
+  if (tag === HostComponent || (supportsSingletons && tag === HostSingleton)) {
+    commitNewChildToFragmentInstances(finishedWork, parentFragmentInstances);
+  } else if (tag !== HostPortal) {
+    for (let child = finishedWork.child; child !== null; child = child.sibling) {
+      commitImmutablePlacementNodeToFragmentInstances(
+        child,
         parentFragmentInstances,
       );
-      sibling = sibling.sibling;
     }
   }
 }
 
-function commitPlacement(finishedWork: Fiber): void {
-  // Recursively insert all host nodes into the parent.
-  let hostParentFiber;
-  let parentFiber = finishedWork.return;
-  while (parentFiber !== null) {
-    if (isHostParent(parentFiber)) {
-      hostParentFiber = parentFiber;
-      break;
-    }
-    parentFiber = parentFiber.return;
+function commitPlacement(finishedWork) {
+  let hostParent = finishedWork.return;
+  while (hostParent !== null && !isHostParent(hostParent)) {
+    hostParent = hostParent.return;
   }
-  // Fragment ancestry is collected separately so portals remain placement
-  // parents while fragment bookkeeping still walks past them to ancestors.
   const parentFragmentInstances = getParentFragmentInstances(finishedWork);
 
   if (!supportsMutation) {
@@ -458,312 +315,161 @@ function commitPlacement(finishedWork: Fiber): void {
     return;
   }
 
-  if (hostParentFiber == null) {
+  if (hostParent === null) {
     throw new Error(
       'Expected to find a host parent. This error is likely caused by a bug ' +
         'in React. Please file an issue.',
     );
   }
 
-  switch (hostParentFiber.tag) {
-    case HostSingleton: {
-      if (supportsSingletons) {
-        const parent: Instance = hostParentFiber.stateNode;
-        const before = getHostSibling(finishedWork);
-        // We only have the top Fiber that was inserted but we need to recurse down its
-        // children to find all the terminal nodes.
-        insertOrAppendPlacementNode(
-          finishedWork,
-          before,
-          parent,
-          parentFragmentInstances,
-        );
-        break;
-      }
-      // Fall through
+  const tag = hostParent.tag;
+  const intoContainer = tag === HostRoot || tag === HostPortal;
+  let parent;
+  if (intoContainer) {
+    parent = hostParent.stateNode.containerInfo;
+  } else if (tag === HostComponent || tag === HostSingleton) {
+    parent = hostParent.stateNode;
+    if (
+      !(supportsSingletons && tag === HostSingleton) &&
+      hostParent.flags & ContentReset
+    ) {
+      // The parent's text content goes before anything is inserted into it.
+      resetTextContent(parent);
+      hostParent.flags &= ~ContentReset;
     }
-    case HostComponent: {
-      const parent: Instance = hostParentFiber.stateNode;
-      if (hostParentFiber.flags & ContentReset) {
-        // Reset the text content of the parent before doing any insertions
-        resetTextContent(parent);
-        // Clear ContentReset from the effect tag
-        hostParentFiber.flags &= ~ContentReset;
-      }
-
-      const before = getHostSibling(finishedWork);
-      // We only have the top Fiber that was inserted but we need to recurse down its
-      // children to find all the terminal nodes.
-      insertOrAppendPlacementNode(
-        finishedWork,
-        before,
-        parent,
-        parentFragmentInstances,
-      );
-      break;
-    }
-    case HostRoot:
-    case HostPortal: {
-      const parent: Container = hostParentFiber.stateNode.containerInfo;
-      const before = getHostSibling(finishedWork);
-      insertOrAppendPlacementNodeIntoContainer(
-        finishedWork,
-        before,
-        parent,
-        parentFragmentInstances,
-      );
-      break;
-    }
-    default:
-      throw new Error(
-        'Invalid host parent fiber. This error is likely caused by a bug ' +
-          'in React. Please file an issue.',
-      );
-  }
-}
-
-function commitImmutablePlacementNodeToFragmentInstances(
-  finishedWork: Fiber,
-  parentFragmentInstances: null | Array<FragmentInstanceType>,
-): void {
-  const isHost =
-    finishedWork.tag === HostComponent ||
-    (supportsSingletons ? finishedWork.tag === HostSingleton : false);
-  if (isHost) {
-    // A singleton is the fragment child itself, so its own children are
-    // not attributed to the fragment instances above it.
-    commitNewChildToFragmentInstances(finishedWork, parentFragmentInstances);
-    return;
-  } else if (finishedWork.tag === HostPortal) {
-    // If the insertion itself is a portal, then we don't want to traverse
-    // down its children. Instead, we'll get insertions from each child in
-    // the portal directly.
-    return;
-  }
-
-  const child = finishedWork.child;
-  if (child !== null) {
-    commitImmutablePlacementNodeToFragmentInstances(
-      child,
-      parentFragmentInstances,
+  } else {
+    throw new Error(
+      'Invalid host parent fiber. This error is likely caused by a bug ' +
+        'in React. Please file an issue.',
     );
-    let sibling = child.sibling;
-    while (sibling !== null) {
-      commitImmutablePlacementNodeToFragmentInstances(
-        sibling,
-        parentFragmentInstances,
-      );
-      sibling = sibling.sibling;
-    }
   }
+  insertPlacementNode(
+    finishedWork,
+    getHostSibling(finishedWork),
+    parent,
+    intoContainer,
+    parentFragmentInstances,
+  );
 }
 
-export function commitHostPlacement(finishedWork: Fiber) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(finishedWork, commitPlacement, finishedWork);
-    } else {
-      commitPlacement(finishedWork);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostPlacement(finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitPlacement,
+    finishedWork,
+  );
 }
 
 export function commitHostRemoveChildFromContainer(
-  deletedFiber: Fiber,
-  nearestMountedAncestor: Fiber,
-  parentContainer: Container,
-  hostInstance: Instance | TextInstance,
+  deletedFiber,
+  nearestMountedAncestor,
+  parentContainer,
+  hostInstance,
 ) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        deletedFiber,
-        removeChildFromContainer,
-        parentContainer,
-        hostInstance,
-      );
-    } else {
-      removeChildFromContainer(parentContainer, hostInstance);
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(deletedFiber, nearestMountedAncestor, error);
-  }
+  commitHostCall(
+    deletedFiber,
+    nearestMountedAncestor,
+    true,
+    removeChildFromContainer,
+    parentContainer,
+    hostInstance,
+  );
 }
 
 export function commitHostRemoveChild(
-  deletedFiber: Fiber,
-  nearestMountedAncestor: Fiber,
-  parentInstance: Instance,
-  hostInstance: Instance | TextInstance,
+  deletedFiber,
+  nearestMountedAncestor,
+  parentInstance,
+  hostInstance,
 ) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        deletedFiber,
-        removeChild,
-        parentInstance,
-        hostInstance,
-      );
-    } else {
-      removeChild(parentInstance, hostInstance);
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(deletedFiber, nearestMountedAncestor, error);
-  }
+  commitHostCall(
+    deletedFiber,
+    nearestMountedAncestor,
+    true,
+    removeChild,
+    parentInstance,
+    hostInstance,
+  );
 }
 
-export function commitHostRootContainerChildren(
-  root: FiberRoot,
-  finishedWork: Fiber,
-) {
-  const containerInfo = root.containerInfo;
-  const pendingChildren = root.pendingChildren;
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        replaceContainerChildren,
-        containerInfo,
-        pendingChildren,
-      );
-    } else {
-      replaceContainerChildren(containerInfo, pendingChildren);
-    }
-    trackHostMutation();
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostRootContainerChildren(root, finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    true,
+    replaceContainerChildren,
+    root.containerInfo,
+    root.pendingChildren,
+  );
 }
 
 export function commitHostPortalContainerChildren(
-  portal: {
-    containerInfo: Container,
-    pendingChildren: ChildSet,
-    ...
-  },
-  finishedWork: Fiber,
-  pendingChildren: ChildSet,
+  portal,
+  finishedWork,
+  pendingChildren,
 ) {
-  const containerInfo = portal.containerInfo;
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        replaceContainerChildren,
-        containerInfo,
-        pendingChildren,
-      );
-    } else {
-      replaceContainerChildren(containerInfo, pendingChildren);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    replaceContainerChildren,
+    portal.containerInfo,
+    pendingChildren,
+  );
 }
 
-export function commitHostHydratedContainer(
-  root: FiberRoot,
-  finishedWork: Fiber,
-) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitHydratedContainer,
-        root.containerInfo,
-      );
-    } else {
-      commitHydratedContainer(root.containerInfo);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostHydratedContainer(root, finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitHydratedContainer,
+    root.containerInfo,
+  );
 }
 
-export function commitHostHydratedActivity(
-  activityInstance: ActivityInstance,
-  finishedWork: Fiber,
-) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitHydratedActivityInstance,
-        activityInstance,
-      );
-    } else {
-      commitHydratedActivityInstance(activityInstance);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostHydratedActivity(activityInstance, finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitHydratedActivityInstance,
+    activityInstance,
+  );
 }
 
-export function commitHostHydratedSuspense(
-  suspenseInstance: SuspenseInstance,
-  finishedWork: Fiber,
-) {
-  try {
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        commitHydratedSuspenseInstance,
-        suspenseInstance,
-      );
-    } else {
-      commitHydratedSuspenseInstance(suspenseInstance);
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostHydratedSuspense(suspenseInstance, finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    commitHydratedSuspenseInstance,
+    suspenseInstance,
+  );
 }
 
-export function commitHostSingletonAcquisition(finishedWork: Fiber) {
-  const singleton = finishedWork.stateNode;
-  const props = finishedWork.memoizedProps;
-
-  try {
-    // This was a new mount, acquire the DOM instance and set initial properties
-    if (__DEV__) {
-      runWithFiberInDEV(
-        finishedWork,
-        acquireSingletonInstance,
-        finishedWork.type,
-        props,
-        singleton,
-        finishedWork,
-      );
-    } else {
-      acquireSingletonInstance(
-        finishedWork.type,
-        props,
-        singleton,
-        finishedWork,
-      );
-    }
-  } catch (error) {
-    captureCommitPhaseError(finishedWork, finishedWork.return, error);
-  }
+export function commitHostSingletonAcquisition(finishedWork) {
+  commitHostCall(
+    finishedWork,
+    finishedWork.return,
+    false,
+    acquireSingletonInstance,
+    finishedWork.type,
+    finishedWork.memoizedProps,
+    finishedWork.stateNode,
+    finishedWork,
+  );
 }
 
-export function commitHostSingletonRelease(releasingWork: Fiber) {
-  if (__DEV__) {
-    runWithFiberInDEV(
-      releasingWork,
-      releaseSingletonInstance,
-      releasingWork.stateNode,
-      releasingWork.type,
-      releasingWork.memoizedProps,
-    );
-  } else {
-    releaseSingletonInstance(
-      releasingWork.stateNode,
-      releasingWork.type,
-      releasingWork.memoizedProps,
-    );
-  }
+// Unlike the other host calls, an error here is not captured.
+export function commitHostSingletonRelease(releasingWork) {
+  callFor(
+    releasingWork,
+    releaseSingletonInstance,
+    releasingWork.stateNode,
+    releasingWork.type,
+    releasingWork.memoizedProps,
+  );
 }

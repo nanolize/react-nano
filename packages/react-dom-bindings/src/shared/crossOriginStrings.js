@@ -1,14 +1,7 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
+// @flow
 export opaque type CrossOriginString: string = string;
 
+// Any string but 'use-credentials' means anonymous, which is the empty attribute.
 export function getCrossOriginString(input: ?string): ?CrossOriginString {
   if (typeof input === 'string') {
     return input === 'use-credentials' ? input : '';
@@ -16,15 +9,7 @@ export function getCrossOriginString(input: ?string): ?CrossOriginString {
   return undefined;
 }
 
-export function getCrossOriginStringAs(
-  as: ?string,
-  input: ?string,
-): ?CrossOriginString {
-  if (as === 'font') {
-    return '';
-  }
-  if (typeof input === 'string') {
-    return input === 'use-credentials' ? input : '';
-  }
-  return undefined;
+// Fonts are always fetched in anonymous CORS mode.
+export function getCrossOriginStringAs(as: ?string, input: ?string): ?CrossOriginString {
+  return as === 'font' ? '' : getCrossOriginString(input);
 }

@@ -1,19 +1,5 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {Fiber} from 'react-reconciler/src/ReactInternalTypes';
-import type {HydrationDiffNode} from 'react-reconciler/src/ReactFiberHydrationDiffs';
-
-import {
-  current,
-  runWithFiberInDEV,
-} from 'react-reconciler/src/ReactCurrentFiber';
+// @flow
+import {current, runWithFiberInDEV} from 'react-reconciler/src/ReactCurrentFiber';
 import {
   HostComponent,
   HostHoistable,
@@ -23,38 +9,12 @@ import {
 
 import {describeDiff} from 'react-reconciler/src/ReactFiberHydrationDiffs';
 
-function describeAncestors(
-  ancestor: Fiber,
-  child: Fiber,
-  props: null | {children: null},
-): string {
-  let fiber: null | Fiber = child;
-  let node: null | HydrationDiffNode = null;
-  let distanceFromLeaf = 0;
-  while (fiber) {
-    if (fiber === ancestor) {
-      distanceFromLeaf = 0;
-    }
-    node = {
-      fiber: fiber,
-      children: node !== null ? [node] : [],
-      serverProps:
-        fiber === child ? props : fiber === ancestor ? null : undefined,
-      serverTail: [],
-      distanceFromLeaf: distanceFromLeaf,
-    };
-    distanceFromLeaf++;
-    fiber = fiber.return;
-  }
-  if (node !== null) {
-    // Describe the node using the hydration diff logic.
-    // Replace + with - to mark ancestor and child. It's kind of arbitrary.
-    return describeDiff(node).replaceAll(/^[+-]/gm, '>');
-  }
-  return '';
-}
+// DEV only. Warns about nesting that the HTML parser would repair into a different tree than
+// the one React renders (https://html.spec.whatwg.org/multipage/syntax.html), which breaks
+// hydration; nesting that is merely invalid is let through.
 
 type Info = {tag: string};
+
 export type AncestorInfoDev = {
   current: ?Info,
 
@@ -69,144 +29,34 @@ export type AncestorInfoDev = {
 
   // <head> or <body>
   containerTagInScope: ?Info,
+  // True directly inside a #document, <html> or <body> container, where React places
+  // html, head and body itself.
   implicitRootScope: boolean,
 };
 
-// This validation code was written based on the HTML5 parsing spec:
-// https://html.spec.whatwg.org/multipage/syntax.html#has-an-element-in-scope
-//
-// Note: this does not catch all invalid nesting, nor does it try to (as it's
-// not clear what practical benefit doing so provides); instead, we warn only
-// for cases where the parser will give a parse tree differing from what React
-// intended. For example, <b><div></div></b> is invalid but we don't warn
-// because it still parses correctly; we do warn for other cases like nested
-// <p> tags where the beginning of the second element implicitly closes the
-// first, causing a confusing mess.
+const words = string => new Set(string.split(' '));
 
-// https://html.spec.whatwg.org/multipage/syntax.html#special
-const specialTags = [
-  'address',
-  'applet',
-  'area',
-  'article',
-  'aside',
-  'base',
-  'basefont',
-  'bgsound',
-  'blockquote',
-  'body',
-  'br',
-  'button',
-  'caption',
-  'center',
-  'col',
-  'colgroup',
-  'dd',
-  'details',
-  'dir',
-  'div',
-  'dl',
-  'dt',
-  'embed',
-  'fieldset',
-  'figcaption',
-  'figure',
-  'footer',
-  'form',
-  'frame',
-  'frameset',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'head',
-  'header',
-  'hgroup',
-  'hr',
-  'html',
-  'iframe',
-  'img',
-  'input',
-  'isindex',
-  'li',
-  'link',
-  'listing',
-  'main',
-  'marquee',
-  'menu',
-  'menuitem',
-  'meta',
-  'nav',
-  'noembed',
-  'noframes',
-  'noscript',
-  'object',
-  'ol',
-  'p',
-  'param',
-  'plaintext',
-  'pre',
-  'script',
-  'section',
-  'select',
-  'source',
-  'style',
-  'summary',
-  'table',
-  'tbody',
-  'td',
-  'template',
-  'textarea',
-  'tfoot',
-  'th',
-  'thead',
-  'title',
-  'tr',
-  'track',
-  'ul',
-  'wbr',
-  'xmp',
-];
+// The parser's "special" category.
+const specialTags = words(
+  'address applet area article aside base basefont bgsound blockquote body br button caption ' +
+    'center col colgroup dd details dir div dl dt embed fieldset figcaption figure footer form ' +
+    'frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input isindex li ' +
+    'link listing main marquee menu menuitem meta nav noembed noframes noscript object ol p ' +
+    'param plaintext pre script section select source style summary table tbody td template ' +
+    'textarea tfoot th thead title tr track ul wbr xmp',
+);
 
-// https://html.spec.whatwg.org/multipage/syntax.html#has-an-element-in-scope
-const inScopeTags = [
-  'applet',
-  'caption',
-  'html',
-  'table',
-  'td',
-  'th',
-  'marquee',
-  'object',
-  'select',
-  'template',
+// Tags that bound "has an element in scope"; the last three are the SVG integration points,
+// taken without regard to namespace.
+const inScopeTags = words(
+  'applet caption html table td th marquee object select template foreignObject desc title',
+);
 
-  // https://html.spec.whatwg.org/multipage/syntax.html#html-integration-point
-  // TODO: Distinguish by namespace here -- for <title>, including it here
-  // errs on the side of fewer warnings
-  'foreignObject',
-  'desc',
-  'title',
-];
+const impliedEndTags = words('dd dt li option optgroup p rp rt');
 
-// https://html.spec.whatwg.org/multipage/syntax.html#has-an-element-in-button-scope
-const buttonScopeTags = __DEV__ ? inScopeTags.concat(['button']) : [];
+const headings = words('h1 h2 h3 h4 h5 h6');
 
-// https://html.spec.whatwg.org/multipage/syntax.html#generate-implied-end-tags
-const impliedEndTags = [
-  'dd',
-  'dt',
-  'li',
-  'option',
-  'optgroup',
-  'p',
-  'rp',
-  'rt',
-];
-
-const emptyAncestorInfoDev: AncestorInfoDev = {
+const emptyAncestorInfoDev = {
   current: null,
 
   formTag: null,
@@ -222,461 +72,267 @@ const emptyAncestorInfoDev: AncestorInfoDev = {
   implicitRootScope: false,
 };
 
-function updatedAncestorInfoDev(
-  oldInfo: null | AncestorInfoDev,
-  tag: string,
-): AncestorInfoDev {
-  if (__DEV__) {
-    const ancestorInfo = {...(oldInfo || emptyAncestorInfoDev)};
-    const info = {tag};
+// The field of the ancestor info that an element with this tag occupies.
+const fieldOfTag = {
+  form: 'formTag',
+  a: 'aTagInScope',
+  button: 'buttonTagInScope',
+  nobr: 'nobrTagInScope',
+  p: 'pTagInButtonScope',
+  li: 'listItemTagAutoclosing',
+  dd: 'dlItemTagAutoclosing',
+  dt: 'dlItemTagAutoclosing',
+};
 
-    if (inScopeTags.indexOf(tag) !== -1) {
-      ancestorInfo.aTagInScope = null;
-      ancestorInfo.buttonTagInScope = null;
-      ancestorInfo.nobrTagInScope = null;
-    }
-    if (buttonScopeTags.indexOf(tag) !== -1) {
-      ancestorInfo.pTagInButtonScope = null;
-    }
-
-    if (
-      specialTags.indexOf(tag) !== -1 &&
-      tag !== 'address' &&
-      tag !== 'div' &&
-      tag !== 'p'
-    ) {
-      // See rules for 'li', 'dd', 'dt' start tags in
-      // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-inbody
-      ancestorInfo.listItemTagAutoclosing = null;
-      ancestorInfo.dlItemTagAutoclosing = null;
-    }
-
-    ancestorInfo.current = info;
-
-    if (tag === 'form') {
-      ancestorInfo.formTag = info;
-    }
-    if (tag === 'a') {
-      ancestorInfo.aTagInScope = info;
-    }
-    if (tag === 'button') {
-      ancestorInfo.buttonTagInScope = info;
-    }
-    if (tag === 'nobr') {
-      ancestorInfo.nobrTagInScope = info;
-    }
-    if (tag === 'p') {
-      ancestorInfo.pTagInButtonScope = info;
-    }
-    if (tag === 'li') {
-      ancestorInfo.listItemTagAutoclosing = info;
-    }
-    if (tag === 'dd' || tag === 'dt') {
-      ancestorInfo.dlItemTagAutoclosing = info;
-    }
-    if (tag === '#document' || tag === 'html') {
-      ancestorInfo.containerTagInScope = null;
-    } else if (!ancestorInfo.containerTagInScope) {
-      ancestorInfo.containerTagInScope = info;
-    }
-
-    if (
-      oldInfo === null &&
-      (tag === '#document' || tag === 'html' || tag === 'body')
-    ) {
-      // While <head> is also a singleton we don't want to support semantics where
-      // you can escape the head by rendering a body singleton so we treat it like a normal scope
-      ancestorInfo.implicitRootScope = true;
-    } else if (ancestorInfo.implicitRootScope === true) {
-      ancestorInfo.implicitRootScope = false;
-    }
-
-    return ancestorInfo;
-  } else {
-    return null as any;
+function updatedAncestorInfoDev(oldInfo, tag) {
+  if (!__DEV__) {
+    return null;
   }
+  const ancestorInfo = {...(oldInfo || emptyAncestorInfoDev)};
+  const info = {tag};
+
+  if (inScopeTags.has(tag)) {
+    ancestorInfo.aTagInScope = null;
+    ancestorInfo.buttonTagInScope = null;
+    ancestorInfo.nobrTagInScope = null;
+  }
+  if (inScopeTags.has(tag) || tag === 'button') {
+    ancestorInfo.pTagInButtonScope = null;
+  }
+  // Per the li, dd and dt start tag rules of the "in body" insertion mode.
+  if (specialTags.has(tag) && tag !== 'address' && tag !== 'div' && tag !== 'p') {
+    ancestorInfo.listItemTagAutoclosing = null;
+    ancestorInfo.dlItemTagAutoclosing = null;
+  }
+
+  ancestorInfo.current = info;
+  if (fieldOfTag.hasOwnProperty(tag)) {
+    ancestorInfo[fieldOfTag[tag]] = info;
+  }
+
+  const isDocumentOrHtml = tag === '#document' || tag === 'html';
+  if (isDocumentOrHtml) {
+    ancestorInfo.containerTagInScope = null;
+  } else if (!ancestorInfo.containerTagInScope) {
+    ancestorInfo.containerTagInScope = info;
+  }
+
+  // <head> is a singleton too, but doesn't open the root scope: rendering a body
+  // from inside a head is not supported.
+  ancestorInfo.implicitRootScope = oldInfo === null && (isDocumentOrHtml || tag === 'body');
+
+  return ancestorInfo;
 }
 
-/**
- * Returns whether
- */
-function isTagValidWithParent(
-  tag: string,
-  parentTag: ?string,
-  implicitRootScope: boolean,
-): boolean {
-  // First, let's check if we're in an unusual parsing mode...
-  switch (parentTag) {
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-intd
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-incaption
-    // No special behavior since these rules fall back to "in body" mode for
-    // all except special table nodes which cause bad parsing behavior anyway.
+// Parents with an insertion mode of their own, and the only children the parser keeps in them.
+const childrenOfParent = {
+  tr: words('th td style script template'),
+  tbody: words('tr style script template'),
+  colgroup: words('col template'),
+  table: words('caption colgroup tbody tfoot thead style script template'),
+  head: words(
+    'base basefont bgsound link meta title noscript noframes style script template',
+  ),
+  html: words('head body frameset'),
+  frameset: words('frame'),
+  '#document': words('html'),
+};
+childrenOfParent.thead = childrenOfParent.tfoot = childrenOfParent.tbody;
 
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-intr
-    case 'tr':
-      return (
-        tag === 'th' ||
-        tag === 'td' ||
-        tag === 'style' ||
-        tag === 'script' ||
-        tag === 'template'
-      );
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-intbody
-    case 'tbody':
-    case 'thead':
-    case 'tfoot':
-      return (
-        tag === 'tr' ||
-        tag === 'style' ||
-        tag === 'script' ||
-        tag === 'template'
-      );
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-incolgroup
-    case 'colgroup':
-      return tag === 'col' || tag === 'template';
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-intable
-    case 'table':
-      return (
-        tag === 'caption' ||
-        tag === 'colgroup' ||
-        tag === 'tbody' ||
-        tag === 'tfoot' ||
-        tag === 'thead' ||
-        tag === 'style' ||
-        tag === 'script' ||
-        tag === 'template'
-      );
-    // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-inhead
-    case 'head':
-      return (
-        tag === 'base' ||
-        tag === 'basefont' ||
-        tag === 'bgsound' ||
-        tag === 'link' ||
-        tag === 'meta' ||
-        tag === 'title' ||
-        tag === 'noscript' ||
-        tag === 'noframes' ||
-        tag === 'style' ||
-        tag === 'script' ||
-        tag === 'template'
-      );
-    // https://html.spec.whatwg.org/multipage/semantics.html#the-html-element
-    case 'html':
-      if (implicitRootScope) {
-        // When our parent tag is html and we're in the root scope we will actually
-        // insert most tags into the body so we need to fall through to validating
-        // the specific tag with "in body" parsing mode below
-        break;
-      }
-      return tag === 'head' || tag === 'body' || tag === 'frameset';
-    case 'frameset':
-      return tag === 'frame';
-    case '#document':
-      if (implicitRootScope) {
-        // When our parent is the Document and we're in the root scope we will actually
-        // insert most tags into the body so we need to fall through to validating
-        // the specific tag with "in body" parsing mode below
-        break;
-      }
-      return tag === 'html';
+const tableParts = words('frameset frame tbody td tfoot th thead tr');
+const closesSelect = words('caption col colgroup input');
+
+function isTagValidWithParent(tag, parentTag, implicitRootScope) {
+  // In the root scope most children of the document and of <html> end up in the body.
+  const isRootParent = parentTag === '#document' || parentTag === 'html';
+  if (
+    typeof parentTag === 'string' &&
+    childrenOfParent.hasOwnProperty(parentTag) &&
+    !(implicitRootScope && isRootParent)
+  ) {
+    return childrenOfParent[parentTag].has(tag);
   }
 
-  // Probably in the "in body" parsing mode, so we outlaw only tag combos
-  // where the parsing rules cause implicit opens or closes to be added.
-  // https://html.spec.whatwg.org/multipage/syntax.html#parsing-main-inbody
+  // "In body": only what makes the parser open or close elements implicitly is ruled out.
+  if (headings.has(tag)) {
+    return !headings.has(parentTag);
+  }
+  if (tag === 'rp' || tag === 'rt') {
+    return !impliedEndTags.has(parentTag);
+  }
+  if (closesSelect.has(tag)) {
+    return parentTag !== 'select';
+  }
+  if (tableParts.has(tag)) {
+    // Valid only in the parents handled above, or when the parent isn't known.
+    return parentTag == null;
+  }
   switch (tag) {
-    case 'h1':
-    case 'h2':
-    case 'h3':
-    case 'h4':
-    case 'h5':
-    case 'h6':
-      return (
-        parentTag !== 'h1' &&
-        parentTag !== 'h2' &&
-        parentTag !== 'h3' &&
-        parentTag !== 'h4' &&
-        parentTag !== 'h5' &&
-        parentTag !== 'h6'
-      );
-
-    case 'rp':
-    case 'rt':
-      // $FlowFixMe[incompatible-type]
-      return impliedEndTags.indexOf(parentTag) === -1;
-
-    case 'caption':
-    case 'col':
-    case 'colgroup':
-    case 'input':
-      // <input> causes open <select> tags to close.
-      return parentTag !== 'select';
-    case 'frameset':
-    case 'frame':
-    case 'tbody':
-    case 'td':
-    case 'tfoot':
-    case 'th':
-    case 'thead':
-    case 'tr':
-      // These tags are only valid with a few parents that have special child
-      // parsing rules -- if we're down here, then none of those matched and
-      // so we allow it only if we don't know what the parent is, as all other
-      // cases are invalid.
-      return parentTag == null;
     case 'head':
-      // We support rendering <head> in the root when the container is
-      // #document, <html>, or <body>.
       return implicitRootScope || parentTag === null;
     case 'html':
-      // We support rendering <html> in the root when the container is
-      // #document
-      return (
-        (implicitRootScope && parentTag === '#document') || parentTag === null
-      );
+      return (implicitRootScope && parentTag === '#document') || parentTag === null;
     case 'body':
-      // We support rendering <body> in the root when the container is
-      // #document or <html>
-      return (
-        (implicitRootScope &&
-          (parentTag === '#document' || parentTag === 'html')) ||
-        parentTag === null
-      );
+      return (implicitRootScope && isRootParent) || parentTag === null;
   }
-
   return true;
 }
 
-/**
- * Returns whether
- */
-function findInvalidAncestorForTag(
-  tag: string,
-  ancestorInfo: AncestorInfoDev,
-): ?Info {
-  switch (tag) {
-    case 'address':
-    case 'article':
-    case 'aside':
-    case 'blockquote':
-    case 'center':
-    case 'details':
-    case 'dialog':
-    case 'dir':
-    case 'div':
-    case 'dl':
-    case 'fieldset':
-    case 'figcaption':
-    case 'figure':
-    case 'footer':
-    case 'header':
-    case 'hgroup':
-    case 'main':
-    case 'menu':
-    case 'nav':
-    case 'ol':
-    case 'p':
-    case 'section':
-    case 'summary':
-    case 'ul':
-    case 'pre':
-    case 'listing':
-    case 'table':
-    case 'hr':
-    case 'xmp':
-    case 'h1':
-    case 'h2':
-    case 'h3':
-    case 'h4':
-    case 'h5':
-    case 'h6':
-      return ancestorInfo.pTagInButtonScope;
+// Start tags that close an open <p>.
+const closesParagraph = words(
+  'address article aside blockquote center details dialog dir div dl fieldset figcaption ' +
+    'figure footer header hgroup main menu nav ol p section summary ul pre listing table hr ' +
+    'xmp h1 h2 h3 h4 h5 h6',
+);
 
-    case 'form':
-      return ancestorInfo.formTag || ancestorInfo.pTagInButtonScope;
-
-    case 'li':
-      return ancestorInfo.listItemTagAutoclosing;
-
-    case 'dd':
-    case 'dt':
-      return ancestorInfo.dlItemTagAutoclosing;
-
-    case 'button':
-      return ancestorInfo.buttonTagInScope;
-
-    case 'a':
-      // Spec says something about storing a list of markers, but it sounds
-      // equivalent to this check.
-      return ancestorInfo.aTagInScope;
-
-    case 'nobr':
-      return ancestorInfo.nobrTagInScope;
+function findInvalidAncestorForTag(tag, ancestorInfo) {
+  if (closesParagraph.has(tag)) {
+    return ancestorInfo.pTagInButtonScope;
   }
-
-  return null;
+  if (tag === 'form') {
+    return ancestorInfo.formTag || ancestorInfo.pTagInButtonScope;
+  }
+  return fieldOfTag.hasOwnProperty(tag) ? ancestorInfo[fieldOfTag[tag]] : null;
 }
 
-const didWarn: {[string]: boolean} = {};
+const didWarn = new Set();
 
-function findAncestor(parent: null | Fiber, tagName: string): null | Fiber {
-  while (parent) {
-    switch (parent.tag) {
-      case HostComponent:
-      case HostHoistable:
-      case HostSingleton:
-        if (parent.type === tagName) {
-          return parent;
-        }
+function findAncestor(parent, tagName) {
+  for (; parent; parent = parent.return) {
+    const tag = parent.tag;
+    if (
+      (tag === HostComponent || tag === HostHoistable || tag === HostSingleton) &&
+      parent.type === tagName
+    ) {
+      return parent;
     }
-    parent = parent.return;
   }
   return null;
 }
 
-function validateDOMNesting(
-  childTag: string,
-  ancestorInfo: AncestorInfoDev,
-): boolean {
-  if (__DEV__) {
-    ancestorInfo = ancestorInfo || emptyAncestorInfoDev;
-    const parentInfo = ancestorInfo.current;
-    const parentTag = parentInfo && parentInfo.tag;
+// The path from the root to `child` in the format of a hydration diff, with the ancestor and
+// the child marked by '>'. `props` stands in for the child's props.
+function describeAncestors(ancestor, child, props) {
+  let node = null;
+  let distanceFromLeaf = 0;
+  for (let fiber = child; fiber; fiber = fiber.return) {
+    if (fiber === ancestor) {
+      distanceFromLeaf = 0;
+    }
+    node = {
+      fiber,
+      children: node !== null ? [node] : [],
+      serverProps: fiber === child ? props : fiber === ancestor ? null : undefined,
+      serverTail: [],
+      distanceFromLeaf: distanceFromLeaf++,
+    };
+  }
+  return node !== null ? describeDiff(node).replaceAll(/^[+-]/gm, '>') : '';
+}
 
-    const invalidParent = isTagValidWithParent(
-      childTag,
+function validateDOMNesting(childTag, ancestorInfo) {
+  if (!__DEV__) {
+    return true;
+  }
+  ancestorInfo = ancestorInfo || emptyAncestorInfoDev;
+  const parentInfo = ancestorInfo.current;
+  const invalidParent = isTagValidWithParent(
+    childTag,
+    parentInfo && parentInfo.tag,
+    ancestorInfo.implicitRootScope,
+  )
+    ? null
+    : parentInfo;
+  const invalid = invalidParent || findInvalidAncestorForTag(childTag, ancestorInfo);
+  if (!invalid) {
+    return true;
+  }
+
+  const ancestorTag = invalid.tag;
+  const warnKey = !!invalidParent + '|' + childTag + '|' + ancestorTag;
+  if (didWarn.has(warnKey)) {
+    return false;
+  }
+  didWarn.add(warnKey);
+
+  const child = current;
+  const ancestor = child ? findAncestor(child.return, ancestorTag) : null;
+  const description =
+    child !== null && ancestor !== null ? describeAncestors(ancestor, child, null) : '';
+  const tagDisplayName = '<' + childTag + '>';
+  if (invalidParent) {
+    console.error(
+      'In HTML, %s cannot be a child of <%s>.%s\n' + 'This will cause a hydration error.%s',
+      tagDisplayName,
+      ancestorTag,
+      ancestorTag === 'table' && childTag === 'tr'
+        ? ' Add a <tbody>, <thead> or <tfoot> to your code to match the DOM tree generated by ' +
+            'the browser.'
+        : '',
+      description,
+    );
+  } else {
+    console.error(
+      'In HTML, %s cannot be a descendant of <%s>.\n' + 'This will cause a hydration error.%s',
+      tagDisplayName,
+      ancestorTag,
+      description,
+    );
+  }
+  if (child) {
+    // A second log with the ancestor's stack, unless the ancestor is the direct parent
+    // within the same owner.
+    const parent = child.return;
+    if (
+      ancestor !== null &&
+      parent !== null &&
+      (ancestor !== parent || parent._debugOwner !== child._debugOwner)
+    ) {
+      runWithFiberInDEV(ancestor, () => {
+        console.error(
+          '<%s> cannot contain a nested %s.\n' + 'See this log for the ancestor stack trace.',
+          ancestorTag,
+          tagDisplayName,
+        );
+      });
+    }
+  }
+  return false;
+}
+
+function validateTextNesting(childText, parentTag, implicitRootScope) {
+  if (!__DEV__ || implicitRootScope || isTagValidWithParent('#text', parentTag, false)) {
+    return true;
+  }
+  const warnKey = '#text|' + parentTag;
+  if (didWarn.has(warnKey)) {
+    return false;
+  }
+  didWarn.add(warnKey);
+
+  const child = current;
+  const ancestor = child ? findAncestor(child, parentTag) : null;
+  const description =
+    child !== null && ancestor !== null
+      ? describeAncestors(ancestor, child, child.tag !== HostText ? {children: null} : null)
+      : '';
+  if (/\S/.test(childText)) {
+    console.error(
+      'In HTML, text nodes cannot be a child of <%s>.\n' + 'This will cause a hydration error.%s',
       parentTag,
-      ancestorInfo.implicitRootScope,
-    )
-      ? null
-      : parentInfo;
-    const invalidAncestor = invalidParent
-      ? null
-      : findInvalidAncestorForTag(childTag, ancestorInfo);
-    const invalidParentOrAncestor = invalidParent || invalidAncestor;
-    if (!invalidParentOrAncestor) {
-      return true;
-    }
-
-    const ancestorTag = invalidParentOrAncestor.tag;
-
-    const warnKey =
-      // eslint-disable-next-line react-internal/safe-string-coercion
-      String(!!invalidParent) + '|' + childTag + '|' + ancestorTag;
-    if (didWarn[warnKey]) {
-      return false;
-    }
-    didWarn[warnKey] = true;
-
-    const child = current;
-    const ancestor = child ? findAncestor(child.return, ancestorTag) : null;
-
-    const ancestorDescription =
-      child !== null && ancestor !== null
-        ? describeAncestors(ancestor, child, null)
-        : '';
-
-    const tagDisplayName = '<' + childTag + '>';
-    if (invalidParent) {
-      let info = '';
-      if (ancestorTag === 'table' && childTag === 'tr') {
-        info +=
-          ' Add a <tbody>, <thead> or <tfoot> to your code to match the DOM tree generated by ' +
-          'the browser.';
-      }
-      console.error(
-        'In HTML, %s cannot be a child of <%s>.%s\n' +
-          'This will cause a hydration error.%s',
-        tagDisplayName,
-        ancestorTag,
-        info,
-        ancestorDescription,
-      );
-    } else {
-      console.error(
-        'In HTML, %s cannot be a descendant of <%s>.\n' +
-          'This will cause a hydration error.%s',
-        tagDisplayName,
-        ancestorTag,
-        ancestorDescription,
-      );
-    }
-    if (child) {
-      // For debugging purposes find the nearest ancestor that caused the issue.
-      // The stack trace of this ancestor can be useful to find the cause.
-      // If the parent is a direct parent in the same owner, we don't bother.
-      const parent = child.return;
-      if (
-        ancestor !== null &&
-        parent !== null &&
-        (ancestor !== parent || parent._debugOwner !== child._debugOwner)
-      ) {
-        runWithFiberInDEV(ancestor, () => {
-          console.error(
-            // We repeat some context because this log might be taken out of context
-            // such as in React DevTools or grouped server logs.
-            '<%s> cannot contain a nested %s.\n' +
-              'See this log for the ancestor stack trace.',
-            ancestorTag,
-            tagDisplayName,
-          );
-        });
-      }
-    }
-    return false;
+      description,
+    );
+  } else {
+    console.error(
+      'In HTML, whitespace text nodes cannot be a child of <%s>. ' +
+        "Make sure you don't have any extra whitespace between tags on " +
+        'each line of your source code.\n' +
+        'This will cause a hydration error.%s',
+      parentTag,
+      description,
+    );
   }
-  return true;
-}
-
-function validateTextNesting(
-  childText: string,
-  parentTag: string,
-  implicitRootScope: boolean,
-): boolean {
-  if (__DEV__) {
-    if (implicitRootScope || isTagValidWithParent('#text', parentTag, false)) {
-      return true;
-    }
-
-    const warnKey = '#text|' + parentTag;
-    if (didWarn[warnKey]) {
-      return false;
-    }
-    didWarn[warnKey] = true;
-
-    const child = current;
-    const ancestor = child ? findAncestor(child, parentTag) : null;
-
-    const ancestorDescription =
-      child !== null && ancestor !== null
-        ? describeAncestors(
-            ancestor,
-            child,
-            child.tag !== HostText ? {children: null} : null,
-          )
-        : '';
-
-    if (/\S/.test(childText)) {
-      console.error(
-        'In HTML, text nodes cannot be a child of <%s>.\n' +
-          'This will cause a hydration error.%s',
-        parentTag,
-        ancestorDescription,
-      );
-    } else {
-      console.error(
-        'In HTML, whitespace text nodes cannot be a child of <%s>. ' +
-          "Make sure you don't have any extra whitespace between tags on " +
-          'each line of your source code.\n' +
-          'This will cause a hydration error.%s',
-        parentTag,
-        ancestorDescription,
-      );
-    }
-    return false;
-  }
-  return true;
+  return false;
 }
 
 export {updatedAncestorInfoDev, validateDOMNesting, validateTextNesting};

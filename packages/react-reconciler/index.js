@@ -12,6 +12,5 @@ import typeof * as HostConfig from './src/ReactFiberConfig';
 
 export * from './src/ReactFiberReconciler';
 
-// At build time, this module is wrapped as a factory function ($$$reconciler).
-// Consumers pass a host config object and get back the reconciler API.
+// The build wraps this module into a factory that takes the host config.
 declare export default (hostConfig: HostConfig) => ReconcilerAPI;

@@ -39,12 +39,15 @@ import {
   enablePerformanceIssueReporting,
 } from 'shared/ReactFeatureFlags';
 
+// Entries go to the browser's performance timeline: plain ones through
+// console.timeStamp(label, start, end, track, trackGroup, color), ones with
+// properties or a tooltip (DEV only, but for the component triggers) through
+// performance.measure. Times are in milliseconds.
 const supportsUserTiming =
   enableProfilerTimer &&
   typeof console !== 'undefined' &&
   typeof console.timeStamp === 'function' &&
   (!__DEV__ ||
-    // In DEV we also rely on performance.measure
     (typeof performance !== 'undefined' &&
       // $FlowFixMe[method-unbinding]
       typeof performance.measure === 'function'));
@@ -52,60 +55,170 @@ const supportsUserTiming =
 const COMPONENTS_TRACK = 'Components ⚛';
 const LANES_TRACK_GROUP = 'Scheduler ⚛';
 
-let currentTrack: string = 'Blocking'; // Lane
+// The track in LANES_TRACK_GROUP that the phase entries are logged to.
+let currentTrack: string = 'Blocking';
+
+// DEV: whether an ancestor of the component being logged already got the warning.
+let alreadyWarnedForDeepEquality = false;
+
+// One details object and one options object serve all component measures.
+const reusableComponentDevToolDetails = {
+  color: 'primary',
+  properties: null as null | Array<[string, string]>,
+  tooltipText: '',
+  track: COMPONENTS_TRACK,
+};
+
+const reusableComponentOptions: PerformanceMeasureOptions = {
+  start: -0,
+  end: -0,
+  detail: {
+    devtools: reusableComponentDevToolDetails,
+  },
+};
+
+const DEEP_EQUALITY_WARNING =
+  'This component received deeply equal props. It might benefit from useMemo or the React Compiler in its owner.';
+
+const reusableChangedPropsEntry = ['Changed Props', ''];
+const reusableDeeplyEqualPropsEntry = ['Changed Props', DEEP_EQUALITY_WARNING];
+
+const reusableCascadingUpdateIssue = {
+  name: 'React: Cascading Update',
+  severity: 'warning',
+  description:
+    'A cascading update is an update that is triggered during an ongoing render. This can lead to performance issues.',
+  learnMoreUrl:
+    'https://react.dev/reference/dev-tools/react-performance-tracks#cascading-updates',
+};
+
+// In DEV the entry is made inside the console task, if there is one, which gives
+// it that task's stack.
+function logTimeStamp(
+  debugTask: ?ConsoleTask,
+  label: string,
+  startTime: number,
+  endTime: number,
+  track: string,
+  trackGroup: void | string,
+  color: string,
+): void {
+  if (__DEV__ && debugTask) {
+    debugTask.run(
+      // $FlowFixMe[method-unbinding]
+      console.timeStamp.bind(
+        console,
+        label,
+        startTime,
+        endTime,
+        track,
+        trackGroup,
+        color,
+      ),
+    );
+  } else {
+    console.timeStamp(label, startTime, endTime, track, trackGroup, color);
+  }
+}
+
+function logMeasure(
+  debugTask: ?ConsoleTask,
+  name: string,
+  options: PerformanceMeasureOptions,
+): void {
+  if (__DEV__ && debugTask) {
+    debugTask.run(
+      // $FlowFixMe[method-unbinding]
+      performance.measure.bind(performance, name, options),
+    );
+  } else {
+    performance.measure(name, options);
+  }
+  performance.clearMeasures(name);
+}
+
+function logComponentTimeStamp(
+  debugTask: ?ConsoleTask,
+  label: string,
+  startTime: number,
+  endTime: number,
+  color: string,
+): void {
+  logTimeStamp(
+    debugTask,
+    label,
+    startTime,
+    endTime,
+    COMPONENTS_TRACK,
+    undefined,
+    color,
+  );
+}
+
+// An entry on the current lane track; nothing for an empty or negative span.
+function logPhase(
+  label: string,
+  startTime: number,
+  endTime: number,
+  color: string,
+  debugTask: ?ConsoleTask,
+): void {
+  if (supportsUserTiming && !(endTime <= startTime)) {
+    logTimeStamp(
+      debugTask,
+      label,
+      startTime,
+      endTime,
+      currentTrack,
+      LANES_TRACK_GROUP,
+      color,
+    );
+  }
+}
+
+function describeErrors(
+  errors: Array<CapturedValue<mixed>>,
+  label: string,
+): Array<[string, string]> {
+  return errors.map(({value}) => [
+    label,
+    typeof value === 'object' &&
+    value !== null &&
+    typeof value.message === 'string'
+      ? // eslint-disable-next-line react-internal/safe-string-coercion
+        String(value.message)
+      : // eslint-disable-next-line react-internal/safe-string-coercion
+        String(value),
+  ]);
+}
+
+function renderColor(lanes: Lanes): string {
+  return includesOnlyHydrationOrOffscreenLanes(lanes)
+    ? 'tertiary-dark'
+    : 'primary-dark';
+}
 
 export function setCurrentTrackFromLanes(lanes: Lanes): void {
   currentTrack = getGroupNameOfHighestPriorityLane(lanes);
 }
 
+// Creates the lane tracks in priority order, with an entry at time 0 each: tracks
+// are listed in the order of their first entry.
 export function markAllLanesInOrder() {
   if (supportsUserTiming) {
-    // Ensure we create all tracks in priority order. Currently performance.mark() are in
-    // first insertion order but performance.measure() are in the reverse order. We can
-    // always add the 0 time slot even if it's in the past. That's still considered for
-    // ordering.
-    console.timeStamp(
-      'Blocking Track',
-      0.003,
-      0.003,
-      'Blocking',
-      LANES_TRACK_GROUP,
-      'primary-light',
-    );
-    if (enableGestureTransition) {
+    const tracks = enableGestureTransition
+      ? ['Blocking', 'Gesture', 'Transition', 'Suspense', 'Idle']
+      : ['Blocking', 'Transition', 'Suspense', 'Idle'];
+    for (let i = 0; i < tracks.length; i++) {
       console.timeStamp(
-        'Gesture Track',
+        tracks[i] + ' Track',
         0.003,
         0.003,
-        'Gesture',
+        tracks[i],
         LANES_TRACK_GROUP,
         'primary-light',
       );
     }
-    console.timeStamp(
-      'Transition Track',
-      0.003,
-      0.003,
-      'Transition',
-      LANES_TRACK_GROUP,
-      'primary-light',
-    );
-    console.timeStamp(
-      'Suspense Track',
-      0.003,
-      0.003,
-      'Suspense',
-      LANES_TRACK_GROUP,
-      'primary-light',
-    );
-    console.timeStamp(
-      'Idle Track',
-      0.003,
-      0.003,
-      'Idle',
-      LANES_TRACK_GROUP,
-      'primary-light',
-    );
   }
 }
 
@@ -121,20 +234,7 @@ function logComponentTrigger(
     reusableComponentDevToolDetails.color = 'warning';
     reusableComponentDevToolDetails.tooltipText = trigger;
     reusableComponentDevToolDetails.properties = null;
-    const debugTask = fiber._debugTask;
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        performance.measure.bind(
-          performance,
-          trigger,
-          reusableComponentOptions,
-        ),
-      );
-    } else {
-      performance.measure(trigger, reusableComponentOptions);
-    }
-    performance.clearMeasures(trigger);
+    logMeasure(fiber._debugTask, trigger, reusableComponentOptions);
   }
 }
 
@@ -170,15 +270,10 @@ export function logComponentDisappeared(
   logComponentTrigger(fiber, startTime, endTime, 'Disconnect');
 }
 
-let alreadyWarnedForDeepEquality = false;
-
+// The flag stays set inside a subtree that warned; popDeepEquality restores the
+// value that this returned.
 export function pushDeepEquality(): boolean {
-  if (__DEV__) {
-    // If this is true then we don't reset it to false because we're tracking if any
-    // parent already warned about having deep equality props in this subtree.
-    return alreadyWarnedForDeepEquality;
-  }
-  return false;
+  return __DEV__ ? alreadyWarnedForDeepEquality : false;
 }
 
 export function popDeepEquality(prev: boolean): void {
@@ -186,37 +281,6 @@ export function popDeepEquality(prev: boolean): void {
     alreadyWarnedForDeepEquality = prev;
   }
 }
-
-const reusableComponentDevToolDetails = {
-  color: 'primary',
-  properties: null as null | Array<[string, string]>,
-  tooltipText: '',
-  track: COMPONENTS_TRACK,
-};
-
-const reusableComponentOptions: PerformanceMeasureOptions = {
-  start: -0,
-  end: -0,
-  detail: {
-    devtools: reusableComponentDevToolDetails,
-  },
-};
-
-const reusableChangedPropsEntry = ['Changed Props', ''];
-
-const reusableCascadingUpdateIssue = {
-  name: 'React: Cascading Update',
-  severity: 'warning',
-  description:
-    'A cascading update is an update that is triggered during an ongoing render. This can lead to performance issues.',
-  learnMoreUrl:
-    'https://react.dev/reference/dev-tools/react-performance-tracks#cascading-updates',
-};
-
-const DEEP_EQUALITY_WARNING =
-  'This component received deeply equal props. It might benefit from useMemo or the React Compiler in its owner.';
-
-const reusableDeeplyEqualPropsEntry = ['Changed Props', DEEP_EQUALITY_WARNING];
 
 export function logComponentRender(
   fiber: Fiber,
@@ -226,149 +290,100 @@ export function logComponentRender(
   committedLanes: Lanes,
 ): void {
   const name = getComponentNameFromFiber(fiber);
-  if (name === null) {
-    // Skip
+  if (name === null || !supportsUserTiming) {
     return;
   }
-  if (supportsUserTiming) {
-    const alternate = fiber.alternate;
-    let selfTime: number = fiber.actualDuration as any;
-    if (alternate === null || alternate.child !== fiber.child) {
-      for (let child = fiber.child; child !== null; child = child.sibling) {
-        selfTime -= child.actualDuration as any;
-      }
+  const alternate = fiber.alternate;
+  const actualDuration: number = fiber.actualDuration as any;
+  let selfTime = actualDuration;
+  if (alternate === null || alternate.child !== fiber.child) {
+    for (let child = fiber.child; child !== null; child = child.sibling) {
+      selfTime -= child.actualDuration as any;
     }
-    const color =
-      selfTime < 0.5
-        ? wasHydrated
-          ? 'tertiary-light'
-          : 'primary-light'
-        : selfTime < 10
-          ? wasHydrated
-            ? 'tertiary'
-            : 'primary'
-          : selfTime < 100
-            ? wasHydrated
-              ? 'tertiary-dark'
-              : 'primary-dark'
-            : 'error';
+  }
+  const color =
+    selfTime >= 100
+      ? 'error'
+      : (wasHydrated ? 'tertiary' : 'primary') +
+        (selfTime < 0.5 ? '-light' : selfTime < 10 ? '' : '-dark');
 
-    if (!__DEV__) {
-      console.timeStamp(
-        name,
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        color,
+  if (__DEV__) {
+    const props = fiber.memoizedProps;
+    if (
+      props !== null &&
+      alternate !== null &&
+      alternate.memoizedProps !== props
+    ) {
+      const properties: Array<[string, string]> = [reusableChangedPropsEntry];
+      const isDeeplyEqual = addObjectDiffToProperties(
+        alternate.memoizedProps,
+        props,
+        properties,
+        0,
       );
-    } else {
-      const props = fiber.memoizedProps;
-      const debugTask = fiber._debugTask;
-
-      if (
-        props !== null &&
-        alternate !== null &&
-        alternate.memoizedProps !== props
-      ) {
-        // If this is an update, we'll diff the props and emit which ones changed.
-        const properties: Array<[string, string]> = [reusableChangedPropsEntry];
-        const isDeeplyEqual = addObjectDiffToProperties(
-          alternate.memoizedProps,
-          props,
-          properties,
-          0,
-        );
-        if (properties.length > 1) {
-          if (
-            isDeeplyEqual &&
-            !alreadyWarnedForDeepEquality &&
-            !includesSomeLane(alternate.lanes, committedLanes) &&
-            (fiber.actualDuration as any) > 100
-          ) {
-            alreadyWarnedForDeepEquality = true;
-            // This is the first component in a subtree which rerendered with deeply equal props
-            // and didn't have its own work scheduled and took a non-trivial amount of time.
-            // We highlight this for further inspection.
-            // Note that we only consider this case if properties.length > 1 which it will only
-            // be if we have emitted any diffs. We'd only emit diffs if there were any nested
-            // equal objects. Therefore, we don't warn for simple shallow equality.
-            properties[0] = reusableDeeplyEqualPropsEntry;
-            reusableComponentDevToolDetails.color = 'warning';
-            reusableComponentDevToolDetails.tooltipText = DEEP_EQUALITY_WARNING;
-          } else {
-            reusableComponentDevToolDetails.color = color;
-            reusableComponentDevToolDetails.tooltipText = name;
-          }
-          reusableComponentDevToolDetails.properties = properties;
-          reusableComponentOptions.start = startTime;
-          reusableComponentOptions.end = endTime;
-
-          const measureName = '\u200b' + name;
-          if (debugTask != null) {
-            debugTask.run(
-              // $FlowFixMe[method-unbinding]
-              performance.measure.bind(
-                performance,
-                measureName,
-                reusableComponentOptions,
-              ),
-            );
-          } else {
-            performance.measure(measureName, reusableComponentOptions);
-          }
-          performance.clearMeasures(measureName);
+      if (properties.length > 1) {
+        // A diff of deeply equal props has entries only for nested objects that
+        // are equal but not identical. The warning goes to the first component
+        // of a subtree that rendered for such props alone, and took long.
+        if (
+          isDeeplyEqual &&
+          !alreadyWarnedForDeepEquality &&
+          !includesSomeLane(alternate.lanes, committedLanes) &&
+          actualDuration > 100
+        ) {
+          alreadyWarnedForDeepEquality = true;
+          properties[0] = reusableDeeplyEqualPropsEntry;
+          reusableComponentDevToolDetails.color = 'warning';
+          reusableComponentDevToolDetails.tooltipText = DEEP_EQUALITY_WARNING;
         } else {
-          if (debugTask != null) {
-            debugTask.run(
-              // $FlowFixMe[method-unbinding]
-              console.timeStamp.bind(
-                console,
-                name,
-                startTime,
-                endTime,
-                COMPONENTS_TRACK,
-                undefined,
-                color,
-              ),
-            );
-          } else {
-            console.timeStamp(
-              name,
-              startTime,
-              endTime,
-              COMPONENTS_TRACK,
-              undefined,
-              color,
-            );
-          }
+          reusableComponentDevToolDetails.color = color;
+          reusableComponentDevToolDetails.tooltipText = name;
         }
-      } else {
-        if (debugTask != null) {
-          debugTask.run(
-            // $FlowFixMe[method-unbinding]
-            console.timeStamp.bind(
-              console,
-              name,
-              startTime,
-              endTime,
-              COMPONENTS_TRACK,
-              undefined,
-              color,
-            ),
-          );
-        } else {
-          console.timeStamp(
-            name,
-            startTime,
-            endTime,
-            COMPONENTS_TRACK,
-            undefined,
-            color,
-          );
-        }
+        reusableComponentDevToolDetails.properties = properties;
+        reusableComponentOptions.start = startTime;
+        reusableComponentOptions.end = endTime;
+        logMeasure(fiber._debugTask, '​' + name, reusableComponentOptions);
+        return;
       }
     }
+  }
+  logComponentTimeStamp(fiber._debugTask, name, startTime, endTime, color);
+}
+
+function logErroredComponent(
+  fiber: Fiber,
+  startTime: number,
+  endTime: number,
+  errors: Array<CapturedValue<mixed>>,
+  tooltipText: string,
+  debugTask: ?ConsoleTask,
+): void {
+  const name = getComponentNameFromFiber(fiber);
+  if (name === null) {
+    return;
+  }
+  if (__DEV__) {
+    const properties = describeErrors(errors, 'Error');
+    if (fiber.key !== null) {
+      addValueToProperties('key', fiber.key, properties, 0, '');
+    }
+    if (fiber.memoizedProps !== null) {
+      addObjectToProperties(fiber.memoizedProps, properties, 0, '');
+    }
+    logMeasure(debugTask, '​' + name, {
+      start: startTime,
+      end: endTime,
+      detail: {
+        devtools: {
+          color: 'error',
+          track: COMPONENTS_TRACK,
+          tooltipText,
+          properties,
+        },
+      },
+    });
+  } else {
+    logComponentTimeStamp(null, name, startTime, endTime, 'error');
   }
 }
 
@@ -379,152 +394,30 @@ export function logComponentErrored(
   errors: Array<CapturedValue<mixed>>,
 ): void {
   if (supportsUserTiming) {
-    const name = getComponentNameFromFiber(fiber);
-    if (name === null) {
-      // Skip
-      return;
-    }
+    // The stack of the component that threw says more than the boundary's, since
+    // the tree that failed is not logged.
+    let debugTask: ?ConsoleTask = null;
     if (__DEV__) {
-      let debugTask: ?ConsoleTask = null;
-      const properties: Array<[string, string]> = [];
-      for (let i = 0; i < errors.length; i++) {
-        const capturedValue = errors[i];
-        if (debugTask == null && capturedValue.source !== null) {
-          // If the captured value has a source Fiber, use its debugTask for
-          // the stack instead of the error boundary's stack. So you can find
-          // which component errored since we don't show the errored render tree.
-          // TODO: Ideally we should instead, store the failed fibers and log the
-          // whole subtree including the component that errored.
-          debugTask = capturedValue.source._debugTask;
+      for (let i = 0; i < errors.length && debugTask == null; i++) {
+        const source = errors[i].source;
+        if (source !== null) {
+          debugTask = source._debugTask;
         }
-        const error = capturedValue.value;
-        const message =
-          typeof error === 'object' &&
-          error !== null &&
-          typeof error.message === 'string'
-            ? // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error.message)
-            : // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error);
-        properties.push(['Error', message]);
-      }
-      if (fiber.key !== null) {
-        addValueToProperties('key', fiber.key, properties, 0, '');
-      }
-      if (fiber.memoizedProps !== null) {
-        addObjectToProperties(fiber.memoizedProps, properties, 0, '');
       }
       if (debugTask == null) {
-        // If the captured values don't have a debug task, fallback to the
-        // error boundary itself.
         debugTask = fiber._debugTask;
       }
-      const options: PerformanceMeasureOptions = {
-        start: startTime,
-        end: endTime,
-        detail: {
-          devtools: {
-            color: 'error',
-            track: COMPONENTS_TRACK,
-            tooltipText:
-              fiber.tag === SuspenseComponent
-                ? 'Hydration failed'
-                : 'Error boundary caught an error',
-            properties,
-          },
-        },
-      };
-
-      const measureName = '\u200b' + name;
-      if (__DEV__ && debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          performance.measure.bind(performance, measureName, options),
-        );
-      } else {
-        performance.measure(measureName, options);
-      }
-      performance.clearMeasures(measureName);
-    } else {
-      console.timeStamp(
-        name,
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        'error',
-      );
     }
-  }
-}
-
-function logComponentEffectErrored(
-  fiber: Fiber,
-  startTime: number,
-  endTime: number,
-  errors: Array<CapturedValue<mixed>>,
-): void {
-  if (supportsUserTiming) {
-    const name = getComponentNameFromFiber(fiber);
-    if (name === null) {
-      // Skip
-      return;
-    }
-    if (__DEV__) {
-      const properties: Array<[string, string]> = [];
-      for (let i = 0; i < errors.length; i++) {
-        const capturedValue = errors[i];
-        const error = capturedValue.value;
-        const message =
-          typeof error === 'object' &&
-          error !== null &&
-          typeof error.message === 'string'
-            ? // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error.message)
-            : // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error);
-        properties.push(['Error', message]);
-      }
-      if (fiber.key !== null) {
-        addValueToProperties('key', fiber.key, properties, 0, '');
-      }
-      if (fiber.memoizedProps !== null) {
-        addObjectToProperties(fiber.memoizedProps, properties, 0, '');
-      }
-      const options = {
-        start: startTime,
-        end: endTime,
-        detail: {
-          devtools: {
-            color: 'error',
-            track: COMPONENTS_TRACK,
-            tooltipText: 'A lifecycle or effect errored',
-            properties,
-          },
-        },
-      };
-      const debugTask = fiber._debugTask;
-      const measureName = '\u200b' + name;
-      if (debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          performance.measure.bind(performance, measureName, options),
-        );
-      } else {
-        // $FlowFixMe[incompatible-type]
-        performance.measure(measureName, options);
-      }
-      performance.clearMeasures(measureName);
-    } else {
-      console.timeStamp(
-        name,
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        'error',
-      );
-    }
+    logErroredComponent(
+      fiber,
+      startTime,
+      endTime,
+      errors,
+      fiber.tag === SuspenseComponent
+        ? 'Hydration failed'
+        : 'Error boundary caught an error',
+      debugTask,
+    );
   }
 }
 
@@ -535,16 +428,22 @@ export function logComponentEffect(
   selfTime: number,
   errors: null | Array<CapturedValue<mixed>>,
 ): void {
+  if (!supportsUserTiming) {
+    return;
+  }
   if (errors !== null) {
-    logComponentEffectErrored(fiber, startTime, endTime, errors);
+    logErroredComponent(
+      fiber,
+      startTime,
+      endTime,
+      errors,
+      'A lifecycle or effect errored',
+      fiber._debugTask,
+    );
     return;
   }
   const name = getComponentNameFromFiber(fiber);
-  if (name === null) {
-    // Skip
-    return;
-  }
-  if (supportsUserTiming) {
+  if (name !== null) {
     const color =
       selfTime < 1
         ? 'secondary-light'
@@ -553,41 +452,18 @@ export function logComponentEffect(
           : selfTime < 500
             ? 'secondary-dark'
             : 'error';
-    const debugTask = fiber._debugTask;
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          name,
-          startTime,
-          endTime,
-          COMPONENTS_TRACK,
-          undefined,
-          color,
-        ),
-      );
-    } else {
-      console.timeStamp(
-        name,
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        color,
-      );
-    }
+    logComponentTimeStamp(fiber._debugTask, name, startTime, endTime, color);
   }
 }
 
+// Time for which the main thread was not available to the render. It is logged
+// also when nothing commits, where it shows what starves the render.
 export function logYieldTime(startTime: number, endTime: number): void {
   if (supportsUserTiming) {
     const yieldDuration = endTime - startTime;
     if (yieldDuration < 3) {
-      // Skip sub-millisecond yields. This happens all the time and is not interesting.
       return;
     }
-    // Being blocked on CPU is potentially bad so we color it by how long it took.
     const color =
       yieldDuration < 5
         ? 'primary-light'
@@ -596,18 +472,7 @@ export function logYieldTime(startTime: number, endTime: number): void {
           : yieldDuration < 100
             ? 'primary-dark'
             : 'error';
-    // This get logged in the components track if we don't commit which leaves them
-    // hanging by themselves without context. It's a useful indicator for why something
-    // might be starving this render though.
-    // TODO: Considering adding these to a queue and only logging them if we commit.
-    console.timeStamp(
-      'Blocked',
-      startTime,
-      endTime,
-      COMPONENTS_TRACK,
-      undefined,
-      color,
-    );
+    logComponentTimeStamp(null, 'Blocked', startTime, endTime, color);
   }
 }
 
@@ -617,30 +482,13 @@ export function logSuspendedYieldTime(
   suspendedFiber: Fiber,
 ): void {
   if (supportsUserTiming) {
-    const debugTask = suspendedFiber._debugTask;
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Suspended',
-          startTime,
-          endTime,
-          COMPONENTS_TRACK,
-          undefined,
-          'primary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Suspended',
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        'primary-light',
-      );
-    }
+    logComponentTimeStamp(
+      suspendedFiber._debugTask,
+      'Suspended',
+      startTime,
+      endTime,
+      'primary-light',
+    );
   }
 }
 
@@ -650,33 +498,93 @@ export function logActionYieldTime(
   suspendedFiber: Fiber,
 ): void {
   if (supportsUserTiming) {
-    const debugTask = suspendedFiber._debugTask;
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Action',
-          startTime,
-          endTime,
-          COMPONENTS_TRACK,
-          undefined,
-          'primary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Action',
-        startTime,
-        endTime,
-        COMPONENTS_TRACK,
-        undefined,
-        'primary-light',
-      );
-    }
+    logComponentTimeStamp(
+      suspendedFiber._debugTask,
+      'Action',
+      startTime,
+      endTime,
+      'primary-light',
+    );
   }
 }
 
+// A time that was not recorded (it is not positive), or that lies after the
+// limit, becomes the limit.
+function clampTime(time: number, limit: number): number {
+  return time > 0 && time < limit ? time : limit;
+}
+
+// From the event's timestamp to the update (or the start of the transition).
+function logEvent(
+  eventType: null | string,
+  eventIsRepeat: boolean,
+  eventTime: number,
+  endTime: number,
+  debugTask: ?ConsoleTask,
+): void {
+  if (eventType !== null && endTime > eventTime) {
+    logTimeStamp(
+      debugTask,
+      eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
+      eventTime,
+      endTime,
+      currentTrack,
+      LANES_TRACK_GROUP,
+      eventIsRepeat ? 'secondary-light' : 'warning',
+    );
+  }
+}
+
+// From the update to the start of the render.
+function logUpdate(
+  label: string,
+  updateTime: number,
+  renderStartTime: number,
+  color: string,
+  debugTask: ?ConsoleTask,
+  updateMethodName: null | string,
+  updateComponentName: null | string,
+  performanceIssue: null | Object,
+): void {
+  if (!(renderStartTime > updateTime)) {
+    return;
+  }
+  if (__DEV__) {
+    const properties = [];
+    if (updateComponentName != null) {
+      properties.push(['Component name', updateComponentName]);
+    }
+    if (updateMethodName != null) {
+      properties.push(['Method name', updateMethodName]);
+    }
+    const devtools: Object = {
+      properties,
+      track: currentTrack,
+      trackGroup: LANES_TRACK_GROUP,
+      color,
+    };
+    if (performanceIssue !== null) {
+      devtools.performanceIssue = performanceIssue;
+    }
+    logMeasure(debugTask, label, {
+      start: updateTime,
+      end: renderStartTime,
+      detail: {devtools},
+    });
+  } else {
+    logTimeStamp(
+      null,
+      label,
+      updateTime,
+      renderStartTime,
+      currentTrack,
+      LANES_TRACK_GROUP,
+      color,
+    );
+  }
+}
+
+// `debugTask` is only given in DEV, here and below.
 export function logBlockingStart(
   updateTime: number,
   eventTime: number,
@@ -686,119 +594,37 @@ export function logBlockingStart(
   isPingedUpdate: boolean,
   renderStartTime: number,
   lanes: Lanes,
-  debugTask: null | ConsoleTask, // DEV-only
+  debugTask: null | ConsoleTask,
   updateMethodName: null | string,
   updateComponentName: null | string,
 ): void {
   if (supportsUserTiming) {
     currentTrack = 'Blocking';
-    // Clamp start times
-    if (updateTime > 0) {
-      if (updateTime > renderStartTime) {
-        updateTime = renderStartTime;
-      }
-    } else {
-      updateTime = renderStartTime;
-    }
-    if (eventTime > 0) {
-      if (eventTime > updateTime) {
-        eventTime = updateTime;
-      }
-    } else {
-      eventTime = updateTime;
-    }
-    // If a blocking update was spawned within render or an effect, that's considered a cascading render.
-    // If you have a second blocking update within the same event, that suggests multiple flushSync or
-    // setState in a microtask which is also considered a cascade.
-    if (eventType !== null && updateTime > eventTime) {
-      // Log the time from the event timeStamp until we called setState.
-      const color = eventIsRepeat ? 'secondary-light' : 'warning';
-      if (__DEV__ && debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          console.timeStamp.bind(
-            console,
-            eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-            eventTime,
-            updateTime,
-            currentTrack,
-            LANES_TRACK_GROUP,
-            color,
-          ),
-        );
-      } else {
-        console.timeStamp(
-          eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-          eventTime,
-          updateTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        );
-      }
-    }
-    if (renderStartTime > updateTime) {
-      // Log the time from when we called setState until we started rendering.
-      const color = isSpawnedUpdate
-        ? 'error'
-        : includesOnlyHydrationOrOffscreenLanes(lanes)
-          ? 'tertiary-light'
-          : 'primary-light';
-      const label = isPingedUpdate
+    updateTime = clampTime(updateTime, renderStartTime);
+    eventTime = clampTime(eventTime, updateTime);
+    logEvent(eventType, eventIsRepeat, eventTime, updateTime, debugTask);
+    logUpdate(
+      isPingedUpdate
         ? 'Promise Resolved'
         : isSpawnedUpdate
           ? 'Cascading Update'
           : renderStartTime - updateTime > 5
             ? 'Update Blocked'
-            : 'Update';
-
-      if (__DEV__) {
-        const properties = [];
-        if (updateComponentName != null) {
-          properties.push(['Component name', updateComponentName]);
-        }
-        if (updateMethodName != null) {
-          properties.push(['Method name', updateMethodName]);
-        }
-        const measureOptions = {
-          start: updateTime,
-          end: renderStartTime,
-          detail: {
-            devtools: {
-              properties,
-              track: currentTrack,
-              trackGroup: LANES_TRACK_GROUP,
-              color,
-            },
-          },
-        };
-        if (enablePerformanceIssueReporting && isSpawnedUpdate) {
-          // $FlowFixMe[prop-missing] - detail is untyped
-          measureOptions.detail.devtools.performanceIssue =
-            reusableCascadingUpdateIssue;
-        }
-
-        if (debugTask) {
-          debugTask.run(
-            // $FlowFixMe[method-unbinding]
-            performance.measure.bind(performance, label, measureOptions),
-          );
-        } else {
-          // $FlowFixMe[incompatible-type]
-          performance.measure(label, measureOptions);
-        }
-        performance.clearMeasures(label);
-      } else {
-        console.timeStamp(
-          label,
-          updateTime,
-          renderStartTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        );
-      }
-    }
+            : 'Update',
+      updateTime,
+      renderStartTime,
+      isSpawnedUpdate
+        ? 'error'
+        : includesOnlyHydrationOrOffscreenLanes(lanes)
+          ? 'tertiary-light'
+          : 'primary-light',
+      debugTask,
+      updateMethodName,
+      updateComponentName,
+      enablePerformanceIssueReporting && isSpawnedUpdate
+        ? reusableCascadingUpdateIssue
+        : null,
+    );
   }
 }
 
@@ -809,103 +635,29 @@ export function logGestureStart(
   eventIsRepeat: boolean,
   isPingedUpdate: boolean,
   renderStartTime: number,
-  debugTask: null | ConsoleTask, // DEV-only
+  debugTask: null | ConsoleTask,
   updateMethodName: null | string,
   updateComponentName: null | string,
 ): void {
   if (supportsUserTiming) {
     currentTrack = 'Gesture';
-    // Clamp start times
-    if (updateTime > 0) {
-      if (updateTime > renderStartTime) {
-        updateTime = renderStartTime;
-      }
-    } else {
-      updateTime = renderStartTime;
-    }
-    if (eventTime > 0) {
-      if (eventTime > updateTime) {
-        eventTime = updateTime;
-      }
-    } else {
-      eventTime = updateTime;
-    }
-
-    if (updateTime > eventTime && eventType !== null) {
-      // Log the time from the event timeStamp until we started a gesture.
-      const color = eventIsRepeat ? 'secondary-light' : 'warning';
-      if (__DEV__ && debugTask) {
-        debugTask.run(
-          console.timeStamp.bind(
-            console,
-            eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-            eventTime,
-            updateTime,
-            currentTrack,
-            LANES_TRACK_GROUP,
-            color,
-          ),
-        );
-      } else {
-        console.timeStamp(
-          eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-          eventTime,
-          updateTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        );
-      }
-    }
-    if (renderStartTime > updateTime) {
-      // Log the time from when we called setState until we started rendering.
-      const label = isPingedUpdate
+    updateTime = clampTime(updateTime, renderStartTime);
+    eventTime = clampTime(eventTime, updateTime);
+    logEvent(eventType, eventIsRepeat, eventTime, updateTime, debugTask);
+    logUpdate(
+      isPingedUpdate
         ? 'Promise Resolved'
         : renderStartTime - updateTime > 5
           ? 'Gesture Blocked'
-          : 'Gesture';
-      if (__DEV__) {
-        const properties = [];
-        if (updateComponentName != null) {
-          properties.push(['Component name', updateComponentName]);
-        }
-        if (updateMethodName != null) {
-          properties.push(['Method name', updateMethodName]);
-        }
-        const measureOptions = {
-          start: updateTime,
-          end: renderStartTime,
-          detail: {
-            devtools: {
-              properties,
-              track: currentTrack,
-              trackGroup: LANES_TRACK_GROUP,
-              color: 'primary-light',
-            },
-          },
-        };
-
-        if (debugTask) {
-          debugTask.run(
-            // $FlowFixMe[method-unbinding]
-            performance.measure.bind(performance, label, measureOptions),
-          );
-        } else {
-          // $FlowFixMe[incompatible-type]
-          performance.measure(label, measureOptions);
-        }
-        performance.clearMeasures(label);
-      } else {
-        console.timeStamp(
-          label,
-          updateTime,
-          renderStartTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'primary-light',
-        );
-      }
-    }
+          : 'Gesture',
+      updateTime,
+      renderStartTime,
+      'primary-light',
+      debugTask,
+      updateMethodName,
+      updateComponentName,
+      null,
+    );
   }
 }
 
@@ -917,137 +669,41 @@ export function logTransitionStart(
   eventIsRepeat: boolean,
   isPingedUpdate: boolean,
   renderStartTime: number,
-  debugTask: null | ConsoleTask, // DEV-only
+  debugTask: null | ConsoleTask,
   updateMethodName: null | string,
   updateComponentName: null | string,
 ): void {
   if (supportsUserTiming) {
     currentTrack = 'Transition';
-    // Clamp start times
-    if (updateTime > 0) {
-      if (updateTime > renderStartTime) {
-        updateTime = renderStartTime;
-      }
-    } else {
-      updateTime = renderStartTime;
-    }
-    if (startTime > 0) {
-      if (startTime > updateTime) {
-        startTime = updateTime;
-      }
-    } else {
-      startTime = updateTime;
-    }
-    if (eventTime > 0) {
-      if (eventTime > startTime) {
-        eventTime = startTime;
-      }
-    } else {
-      eventTime = startTime;
-    }
-
-    if (startTime > eventTime && eventType !== null) {
-      // Log the time from the event timeStamp until we started a transition.
-      const color = eventIsRepeat ? 'secondary-light' : 'warning';
-      if (__DEV__ && debugTask) {
-        debugTask.run(
-          console.timeStamp.bind(
-            console,
-            eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-            eventTime,
-            startTime,
-            currentTrack,
-            LANES_TRACK_GROUP,
-            color,
-          ),
-        );
-      } else {
-        console.timeStamp(
-          eventIsRepeat ? 'Consecutive' : 'Event: ' + eventType,
-          eventTime,
-          startTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        );
-      }
-    }
+    updateTime = clampTime(updateTime, renderStartTime);
+    startTime = clampTime(startTime, updateTime);
+    eventTime = clampTime(eventTime, startTime);
+    logEvent(eventType, eventIsRepeat, eventTime, startTime, debugTask);
     if (updateTime > startTime) {
-      // Log the time from when we started an async transition until we called setState or started rendering.
-      // TODO: Ideally this would use the debugTask of the startTransition call perhaps.
-      if (__DEV__ && debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          console.timeStamp.bind(
-            console,
-            'Action',
-            startTime,
-            updateTime,
-            currentTrack,
-            LANES_TRACK_GROUP,
-            'primary-dark',
-          ),
-        );
-      } else {
-        console.timeStamp(
-          'Action',
-          startTime,
-          updateTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'primary-dark',
-        );
-      }
+      logTimeStamp(
+        debugTask,
+        'Action',
+        startTime,
+        updateTime,
+        currentTrack,
+        LANES_TRACK_GROUP,
+        'primary-dark',
+      );
     }
-    if (renderStartTime > updateTime) {
-      // Log the time from when we called setState until we started rendering.
-      const label = isPingedUpdate
+    logUpdate(
+      isPingedUpdate
         ? 'Promise Resolved'
         : renderStartTime - updateTime > 5
           ? 'Update Blocked'
-          : 'Update';
-      if (__DEV__) {
-        const properties = [];
-        if (updateComponentName != null) {
-          properties.push(['Component name', updateComponentName]);
-        }
-        if (updateMethodName != null) {
-          properties.push(['Method name', updateMethodName]);
-        }
-        const measureOptions = {
-          start: updateTime,
-          end: renderStartTime,
-          detail: {
-            devtools: {
-              properties,
-              track: currentTrack,
-              trackGroup: LANES_TRACK_GROUP,
-              color: 'primary-light',
-            },
-          },
-        };
-
-        if (debugTask) {
-          debugTask.run(
-            // $FlowFixMe[method-unbinding]
-            performance.measure.bind(performance, label, measureOptions),
-          );
-        } else {
-          // $FlowFixMe[incompatible-type]
-          performance.measure(label, measureOptions);
-        }
-        performance.clearMeasures(label);
-      } else {
-        console.timeStamp(
-          label,
-          updateTime,
-          renderStartTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'primary-light',
-        );
-      }
-    }
+          : 'Update',
+      updateTime,
+      renderStartTime,
+      'primary-light',
+      debugTask,
+      updateMethodName,
+      updateComponentName,
+      null,
+    );
   }
 }
 
@@ -1057,42 +713,17 @@ export function logRenderPhase(
   lanes: Lanes,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    const color = includesOnlyHydrationOrOffscreenLanes(lanes)
-      ? 'tertiary-dark'
-      : 'primary-dark';
-    const label = includesOnlyOffscreenLanes(lanes)
+  logPhase(
+    includesOnlyOffscreenLanes(lanes)
       ? 'Prepared'
       : includesOnlyHydrationLanes(lanes)
         ? 'Hydrated'
-        : 'Render';
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          label,
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        ),
-      );
-    } else {
-      console.timeStamp(
-        label,
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        color,
-      );
-    }
-  }
+        : 'Render',
+    startTime,
+    endTime,
+    renderColor(lanes),
+    debugTask,
+  );
 }
 
 export function logInterruptedRenderPhase(
@@ -1101,42 +732,17 @@ export function logInterruptedRenderPhase(
   lanes: Lanes,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    const color = includesOnlyHydrationOrOffscreenLanes(lanes)
-      ? 'tertiary-dark'
-      : 'primary-dark';
-    const label = includesOnlyOffscreenLanes(lanes)
+  logPhase(
+    includesOnlyOffscreenLanes(lanes)
       ? 'Prewarm'
       : includesOnlyHydrationLanes(lanes)
         ? 'Interrupted Hydration'
-        : 'Interrupted Render';
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          label,
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        ),
-      );
-    } else {
-      console.timeStamp(
-        label,
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        color,
-      );
-    }
-  }
+        : 'Interrupted Render',
+    startTime,
+    endTime,
+    renderColor(lanes),
+    debugTask,
+  );
 }
 
 export function logSuspendedRenderPhase(
@@ -1145,37 +751,7 @@ export function logSuspendedRenderPhase(
   lanes: Lanes,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    const color = includesOnlyHydrationOrOffscreenLanes(lanes)
-      ? 'tertiary-dark'
-      : 'primary-dark';
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Prewarm',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          color,
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Prewarm',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        color,
-      );
-    }
-  }
+  logPhase('Prewarm', startTime, endTime, renderColor(lanes), debugTask);
 }
 
 export function logSuspendedWithDelayPhase(
@@ -1184,37 +760,38 @@ export function logSuspendedWithDelayPhase(
   lanes: Lanes,
   debugTask: null | ConsoleTask,
 ): void {
-  // This means the render was suspended and cannot commit until it gets unblocked.
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    const color = includesOnlyHydrationOrOffscreenLanes(lanes)
-      ? 'tertiary-dark'
-      : 'primary-dark';
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Suspended',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
+  logPhase('Suspended', startTime, endTime, renderColor(lanes), debugTask);
+}
+
+function logPhaseWithErrors(
+  label: string,
+  startTime: number,
+  endTime: number,
+  errors: Array<CapturedValue<mixed>>,
+  errorLabel: string,
+  color: string,
+  tooltipText: string,
+  debugTask: null | ConsoleTask,
+): void {
+  if (!supportsUserTiming || endTime <= startTime) {
+    return;
+  }
+  if (__DEV__) {
+    logMeasure(debugTask, label, {
+      start: startTime,
+      end: endTime,
+      detail: {
+        devtools: {
           color,
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Suspended',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        color,
-      );
-    }
+          track: currentTrack,
+          trackGroup: LANES_TRACK_GROUP,
+          tooltipText,
+          properties: describeErrors(errors, errorLabel),
+        },
+      },
+    });
+  } else {
+    logPhase(label, startTime, endTime, 'error', null);
   }
 }
 
@@ -1226,60 +803,16 @@ export function logRecoveredRenderPhase(
   hydrationFailed: boolean,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__) {
-      const properties: Array<[string, string]> = [];
-      for (let i = 0; i < recoverableErrors.length; i++) {
-        const capturedValue = recoverableErrors[i];
-        const error = capturedValue.value;
-        const message =
-          typeof error === 'object' &&
-          error !== null &&
-          typeof error.message === 'string'
-            ? // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error.message)
-            : // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error);
-        properties.push(['Recoverable Error', message]);
-      }
-      const options: PerformanceMeasureOptions = {
-        start: startTime,
-        end: endTime,
-        detail: {
-          devtools: {
-            color: 'primary-dark',
-            track: currentTrack,
-            trackGroup: LANES_TRACK_GROUP,
-            tooltipText: hydrationFailed
-              ? 'Hydration Failed'
-              : 'Recovered after Error',
-            properties,
-          },
-        },
-      };
-      if (debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          performance.measure.bind(performance, 'Recovered', options),
-        );
-      } else {
-        performance.measure('Recovered', options);
-      }
-      performance.clearMeasures('Recovered');
-    } else {
-      console.timeStamp(
-        'Recovered',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'error',
-      );
-    }
-  }
+  logPhaseWithErrors(
+    'Recovered',
+    startTime,
+    endTime,
+    recoverableErrors,
+    'Recoverable Error',
+    'primary-dark',
+    hydrationFailed ? 'Hydration Failed' : 'Recovered after Error',
+    debugTask,
+  );
 }
 
 export function logErroredRenderPhase(
@@ -1288,34 +821,7 @@ export function logErroredRenderPhase(
   lanes: Lanes,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Errored',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'error',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Errored',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'error',
-      );
-    }
-  }
+  logPhase('Errored', startTime, endTime, 'error', debugTask);
 }
 
 export function logInconsistentRender(
@@ -1323,113 +829,20 @@ export function logInconsistentRender(
   endTime: number,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Teared Render',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'error',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Teared Render',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'error',
-      );
-    }
-  }
+  logPhase('Teared Render', startTime, endTime, 'error', debugTask);
 }
 
+// `reason` names what the commit waited for (CSS, images, a View Transition).
 export function logSuspendedCommitPhase(
   startTime: number,
   endTime: number,
   reason: string,
   debugTask: null | ConsoleTask,
 ): void {
-  // This means the commit was suspended on CSS or images.
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    // TODO: Include the exact reason and URLs of what resources suspended.
-    // TODO: This might also be Suspended while waiting on a View Transition.
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          reason,
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        reason,
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-light',
-      );
-    }
-  }
+  logPhase(reason, startTime, endTime, 'secondary-light', debugTask);
 }
 
-export function logSuspendedViewTransitionPhase(
-  startTime: number,
-  endTime: number,
-  reason: string,
-  debugTask: null | ConsoleTask,
-): void {
-  // This means the commit was suspended on CSS or images.
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    // TODO: Include the exact reason and URLs of what resources suspended.
-    // TODO: This might also be Suspended while waiting on a View Transition.
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          reason,
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        reason,
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-light',
-      );
-    }
-  }
-}
+export {logSuspendedCommitPhase as logSuspendedViewTransitionPhase};
 
 export function logCommitErrored(
   startTime: number,
@@ -1438,60 +851,16 @@ export function logCommitErrored(
   passive: boolean,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__) {
-      const properties: Array<[string, string]> = [];
-      for (let i = 0; i < errors.length; i++) {
-        const capturedValue = errors[i];
-        const error = capturedValue.value;
-        const message =
-          typeof error === 'object' &&
-          error !== null &&
-          typeof error.message === 'string'
-            ? // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error.message)
-            : // eslint-disable-next-line react-internal/safe-string-coercion
-              String(error);
-        properties.push(['Error', message]);
-      }
-      const options: PerformanceMeasureOptions = {
-        start: startTime,
-        end: endTime,
-        detail: {
-          devtools: {
-            color: 'error',
-            track: currentTrack,
-            trackGroup: LANES_TRACK_GROUP,
-            tooltipText: passive
-              ? 'Remaining Effects Errored'
-              : 'Commit Errored',
-            properties,
-          },
-        },
-      };
-      if (debugTask) {
-        debugTask.run(
-          // $FlowFixMe[method-unbinding]
-          performance.measure.bind(performance, 'Errored', options),
-        );
-      } else {
-        performance.measure('Errored', options);
-      }
-      performance.clearMeasures('Errored');
-    } else {
-      console.timeStamp(
-        'Errored',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'error',
-      );
-    }
-  }
+  logPhaseWithErrors(
+    'Errored',
+    startTime,
+    endTime,
+    errors,
+    'Error',
+    'error',
+    passive ? 'Remaining Effects Errored' : 'Commit Errored',
+    debugTask,
+  );
 }
 
 export function logCommitPhase(
@@ -1505,36 +874,13 @@ export function logCommitPhase(
     logCommitErrored(startTime, endTime, errors, false, debugTask);
     return;
   }
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          abortedViewTransition
-            ? 'Commit Interrupted View Transition'
-            : 'Commit',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          abortedViewTransition ? 'error' : 'secondary-dark',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        abortedViewTransition ? 'Commit Interrupted View Transition' : 'Commit',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        abortedViewTransition ? 'error' : 'secondary-dark',
-      );
-    }
-  }
+  logPhase(
+    abortedViewTransition ? 'Commit Interrupted View Transition' : 'Commit',
+    startTime,
+    endTime,
+    abortedViewTransition ? 'error' : 'secondary-dark',
+    debugTask,
+  );
 }
 
 export function logPaintYieldPhase(
@@ -1543,34 +889,13 @@ export function logPaintYieldPhase(
   delayedUntilPaint: boolean,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          delayedUntilPaint ? 'Waiting for Paint' : 'Waiting',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        delayedUntilPaint ? 'Waiting for Paint' : 'Waiting',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-light',
-      );
-    }
-  }
+  logPhase(
+    delayedUntilPaint ? 'Waiting for Paint' : 'Waiting',
+    startTime,
+    endTime,
+    'secondary-light',
+    debugTask,
+  );
 }
 
 export function logApplyGesturePhase(
@@ -1578,34 +903,13 @@ export function logApplyGesturePhase(
   endTime: number,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Create Ghost Tree',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-dark',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Create Ghost Tree',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-dark',
-      );
-    }
-  }
+  logPhase(
+    'Create Ghost Tree',
+    startTime,
+    endTime,
+    'secondary-dark',
+    debugTask,
+  );
 }
 
 export function logStartViewTransitionYieldPhase(
@@ -1614,38 +918,16 @@ export function logStartViewTransitionYieldPhase(
   abortedViewTransition: boolean,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          abortedViewTransition
-            ? 'Interrupted View Transition'
-            : 'Starting Animation',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          abortedViewTransition ? 'error' : 'secondary-light',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        abortedViewTransition
-          ? 'Interrupted View Transition'
-          : 'Starting Animation',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        abortedViewTransition ? ' error' : 'secondary-light',
-      );
-    }
-  }
+  // Without a console task the color of an aborted transition has a leading
+  // space, as it always had.
+  const abortedColor = __DEV__ && debugTask ? 'error' : ' error';
+  logPhase(
+    abortedViewTransition ? 'Interrupted View Transition' : 'Starting Animation',
+    startTime,
+    endTime,
+    abortedViewTransition ? abortedColor : 'secondary-light',
+    debugTask,
+  );
 }
 
 export function logAnimatingPhase(
@@ -1653,34 +935,7 @@ export function logAnimatingPhase(
   endTime: number,
   debugTask: null | ConsoleTask,
 ): void {
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Animating',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-dark',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Animating',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-dark',
-      );
-    }
-  }
+  logPhase('Animating', startTime, endTime, 'secondary-dark', debugTask);
 }
 
 export function logPassiveCommitPhase(
@@ -1693,32 +948,11 @@ export function logPassiveCommitPhase(
     logCommitErrored(startTime, endTime, errors, true, debugTask);
     return;
   }
-  if (supportsUserTiming) {
-    if (endTime <= startTime) {
-      return;
-    }
-    if (__DEV__ && debugTask) {
-      debugTask.run(
-        // $FlowFixMe[method-unbinding]
-        console.timeStamp.bind(
-          console,
-          'Remaining Effects',
-          startTime,
-          endTime,
-          currentTrack,
-          LANES_TRACK_GROUP,
-          'secondary-dark',
-        ),
-      );
-    } else {
-      console.timeStamp(
-        'Remaining Effects',
-        startTime,
-        endTime,
-        currentTrack,
-        LANES_TRACK_GROUP,
-        'secondary-dark',
-      );
-    }
-  }
+  logPhase(
+    'Remaining Effects',
+    startTime,
+    endTime,
+    'secondary-dark',
+    debugTask,
+  );
 }

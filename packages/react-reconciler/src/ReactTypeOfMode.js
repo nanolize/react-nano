@@ -9,13 +9,11 @@
 
 export type TypeOfMode = number;
 
-export const NoMode = /*                         */ 0b0000000;
-// TODO: Remove ConcurrentMode by reading from the root tag instead
-export const ConcurrentMode = /*                 */ 0b0000001;
-export const ProfileMode = /*                    */ 0b0000010;
-//export const DebugTracingMode = /*             */ 0b0000100; // Removed
-export const StrictLegacyMode = /*               */ 0b0001000;
-export const StrictEffectsMode = /*              */ 0b0010000;
-// Keep track of if we're in a SuspenseyImages eligible subtree.
-// TODO: Remove this when enableSuspenseyImages ship where it's always on.
-export const SuspenseyImagesMode = /*            */ 0b0100000;
+// Bit 2 is free (it was DebugTracingMode).
+export const NoMode = 0,
+  ConcurrentMode = 1,
+  ProfileMode = 2,
+  StrictLegacyMode = 8,
+  StrictEffectsMode = 16,
+  // Marks a subtree whose images may suspend a commit.
+  SuspenseyImagesMode = 32;

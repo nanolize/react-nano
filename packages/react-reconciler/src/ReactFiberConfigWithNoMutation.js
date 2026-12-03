@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support mutation
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support mutation. ' +
@@ -18,24 +16,24 @@ function shim(...args: any): empty {
   );
 }
 
-// Mutation (when unsupported)
-export const supportsMutation: boolean = false;
-export const cloneMutableInstance = shim;
-export const cloneMutableTextInstance = shim;
-export const appendChild = shim;
-export const appendChildToContainer = shim;
-export const commitTextUpdate = shim;
-export const commitMount = shim;
-export const commitUpdate = shim;
-export const insertBefore = shim;
-export const insertInContainerBefore = shim;
-export const removeChild = shim;
-export const removeChildFromContainer = shim;
-export const resetTextContent = shim;
-export const hideInstance = shim;
-export const hideTextInstance = shim;
-export const unhideInstance = shim;
-export const unhideTextInstance = shim;
-export const clearContainer = shim;
 export type GestureTimeline = any;
-export const getCurrentGestureOffset = shim;
+
+export const supportsMutation: boolean = false;
+export const cloneMutableInstance = shim,
+  cloneMutableTextInstance = shim,
+  appendChild = shim,
+  appendChildToContainer = shim,
+  commitTextUpdate = shim,
+  commitMount = shim,
+  commitUpdate = shim,
+  insertBefore = shim,
+  insertInContainerBefore = shim,
+  removeChild = shim,
+  removeChildFromContainer = shim,
+  resetTextContent = shim,
+  hideInstance = shim,
+  hideTextInstance = shim,
+  unhideInstance = shim,
+  unhideTextInstance = shim,
+  clearContainer = shim,
+  getCurrentGestureOffset = shim;

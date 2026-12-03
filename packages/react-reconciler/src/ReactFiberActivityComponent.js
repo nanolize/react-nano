@@ -12,14 +12,13 @@ import type {CapturedValue} from './ReactCapturedValue';
 import type {Lane} from './ReactFiberLane';
 import type {TreeContext} from './ReactFiberTreeContext';
 
-// A non-null ActivityState represents a dehydrated Activity boundary.
+// The memoizedState of an Activity fiber whose boundary is still dehydrated.
 export type ActivityState = {
   dehydrated: ActivityInstance,
   treeContext: null | TreeContext,
-  // Represents the lane we should attempt to hydrate a dehydrated boundary at.
-  // OffscreenLane is the default for dehydrated boundaries.
-  // NoLane is the default for normal boundaries, which turns into "normal" pri.
+  // The lane to hydrate the boundary at: OffscreenLane by default, NoLane for "normal"
+  // priority.
   retryLane: Lane,
-  // Stashed Errors that happened while attempting to hydrate this boundary.
+  // Errors of earlier attempts to hydrate the boundary.
   hydrationErrors: Array<CapturedValue<mixed>> | null,
 };

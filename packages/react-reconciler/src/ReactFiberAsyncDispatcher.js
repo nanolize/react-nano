@@ -8,7 +8,6 @@
  */
 
 import type {AsyncDispatcher, Fiber} from './ReactInternalTypes';
-import type {Cache} from './ReactFiberCacheComponent';
 
 import {readContext} from './ReactFiberNewContext';
 import {CacheContext} from './ReactFiberCacheComponent';
@@ -16,18 +15,17 @@ import {CacheContext} from './ReactFiberCacheComponent';
 import {current as currentOwner} from './ReactCurrentFiber';
 
 function getCacheForType<T>(resourceType: () => T): T {
-  const cache: Cache = readContext(CacheContext);
-  let cacheForType: T | void = cache.data.get(resourceType) as any;
-  if (cacheForType === undefined) {
-    cacheForType = resourceType();
-    cache.data.set(resourceType, cacheForType);
+  const data = readContext(CacheContext).data;
+  let cached = data.get(resourceType);
+  if (cached === undefined) {
+    cached = resourceType();
+    data.set(resourceType, cached);
   }
-  return cacheForType;
+  return cached;
 }
 
 function cacheSignal(): null | AbortSignal {
-  const cache: Cache = readContext(CacheContext);
-  return cache.controller.signal;
+  return readContext(CacheContext).controller.signal;
 }
 
 export const DefaultAsyncDispatcher: AsyncDispatcher = {
@@ -37,7 +35,5 @@ export const DefaultAsyncDispatcher: AsyncDispatcher = {
 } as any;
 
 if (__DEV__) {
-  DefaultAsyncDispatcher.getOwner = (): null | Fiber => {
-    return currentOwner;
-  };
+  DefaultAsyncDispatcher.getOwner = (): null | Fiber => currentOwner;
 }

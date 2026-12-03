@@ -15,8 +15,6 @@ import type {
   ActivityInstance,
   SuspenseInstance,
 } from './ReactFiberConfig';
-import type {ActivityState} from './ReactFiberActivityComponent';
-import type {SuspenseState} from './ReactFiberSuspenseComponent';
 
 import {
   HostComponent,
@@ -32,209 +30,142 @@ import {
 } from './ReactWorkTags';
 import {NoFlags, Placement, Hydrating} from './ReactFiberFlags';
 
+function throwUnmounted(): empty {
+  throw new Error('Unable to find node on an unmounted component.');
+}
+
+function isInstanceOrText(fiber: Fiber): boolean {
+  const tag = fiber.tag;
+  return tag === HostComponent || tag === HostSingleton || tag === HostText;
+}
+
+function isInstanceOrContainer(fiber: Fiber): boolean {
+  const tag = fiber.tag;
+  return tag === HostComponent || tag === HostSingleton || tag === HostRoot;
+}
+
+function isHiddenOffscreen(fiber: Fiber): boolean {
+  return fiber.tag === OffscreenComponent && fiber.memoizedState !== null;
+}
+
+// Null when the fiber's tree is unmounted; an ancestor when the fiber is part of
+// a subtree that is not inserted yet.
 export function getNearestMountedFiber(fiber: Fiber): null | Fiber {
-  let node = fiber;
   let nearestMounted: null | Fiber = fiber;
-  // If there is no alternate, this might be a new tree that isn't inserted
-  // yet. If it is, then it will have a pending insertion effect on it.
-  let nextNode: Fiber = node;
-  while (nextNode && !nextNode.alternate) {
-    node = nextNode;
-    if ((node.flags & (Placement | Hydrating)) !== NoFlags) {
-      // This is an insertion or in-progress hydration. The nearest possible
-      // mounted fiber is the parent but we need to continue to figure out
-      // if that one is still mounted.
-      nearestMounted = node.return;
-    }
-    // $FlowFixMe[incompatible-type] we bail out when we get a null
-    nextNode = node.return;
+  let node = fiber;
+  if (!fiber.alternate) {
+    // Without an alternate the fiber may be new: then it, or an ancestor that is
+    // new as well, is being inserted or hydrated, and the parent of that one is
+    // the nearest fiber that can be mounted.
+    let next: null | Fiber = fiber;
+    do {
+      node = next as any;
+      if ((node.flags & (Placement | Hydrating)) !== NoFlags) {
+        nearestMounted = node.return;
+      }
+      next = node.return;
+    } while (next && !next.alternate);
   }
-  // After we've reached an alternate, go the rest of the way to see if the
-  // tree is still mounted. If it's not, its return pointer will be disconnected.
   while (node.return) {
     node = node.return;
   }
-  if (node.tag === HostRoot) {
-    // TODO: Check if this was a nested HostRoot when used with
-    // renderContainerIntoSubtree.
-    return nearestMounted;
+  return node.tag === HostRoot ? nearestMounted : null;
+}
+
+function getDehydratedInstance(fiber: Fiber, boundaryTag: number): any {
+  if (fiber.tag !== boundaryTag) {
+    return null;
   }
-  // If we didn't hit the root, that means that we're in an disconnected tree
-  // that has been unmounted.
-  return null;
+  let state = fiber.memoizedState;
+  if (state === null && fiber.alternate !== null) {
+    state = fiber.alternate.memoizedState;
+  }
+  return state === null ? null : state.dehydrated;
 }
 
 export function getSuspenseInstanceFromFiber(
   fiber: Fiber,
 ): null | SuspenseInstance {
-  if (fiber.tag === SuspenseComponent) {
-    let suspenseState: SuspenseState | null = fiber.memoizedState;
-    if (suspenseState === null) {
-      const current = fiber.alternate;
-      if (current !== null) {
-        suspenseState = current.memoizedState;
-      }
-    }
-    if (suspenseState !== null) {
-      return suspenseState.dehydrated;
-    }
-  }
-  return null;
+  return getDehydratedInstance(fiber, SuspenseComponent);
 }
 
 export function getActivityInstanceFromFiber(
   fiber: Fiber,
 ): null | ActivityInstance {
-  if (fiber.tag === ActivityComponent) {
-    let activityState: ActivityState | null = fiber.memoizedState;
-    if (activityState === null) {
-      const current = fiber.alternate;
-      if (current !== null) {
-        activityState = current.memoizedState;
-      }
-    }
-    if (activityState !== null) {
-      return activityState.dehydrated;
-    }
-  }
-  // TODO: Implement this on ActivityComponent.
-  return null;
+  return getDehydratedInstance(fiber, ActivityComponent);
 }
 
 export function getContainerFromFiber(fiber: Fiber): null | Container {
-  return fiber.tag === HostRoot
-    ? (fiber.stateNode.containerInfo as Container)
-    : null;
+  return fiber.tag === HostRoot ? fiber.stateNode.containerInfo : null;
 }
 
-function assertIsMounted(fiber: Fiber) {
-  if (getNearestMountedFiber(fiber) !== fiber) {
-    throw new Error('Unable to find node on an unmounted component.');
+function firstChildAmong(parent: Fiber, a: Fiber, b: Fiber): null | Fiber {
+  for (let child = parent.child; child; child = child.sibling) {
+    if (child === a || child === b) {
+      return child;
+    }
   }
+  return null;
 }
 
+// Of the fiber and its alternate, returns the one that is in the current tree;
+// null for a fiber inside a subtree that is not inserted yet; throws when unmounted.
 export function findCurrentFiberUsingSlowPath(fiber: Fiber): Fiber | null {
   const alternate = fiber.alternate;
   if (!alternate) {
-    // If there is no alternate, then we only need to check if it is mounted.
     const nearestMounted = getNearestMountedFiber(fiber);
-
     if (nearestMounted === null) {
-      throw new Error('Unable to find node on an unmounted component.');
+      throwUnmounted();
     }
-
-    if (nearestMounted !== fiber) {
-      return null;
-    }
-    return fiber;
+    return nearestMounted === fiber ? fiber : null;
   }
-  // If we have two possible branches, we'll walk backwards up to the root
-  // to see what path the root points to. On the way we may hit one of the
-  // special cases and we'll deal with them.
+  // Climb both trees in parallel, a from the fiber and b from its alternate, until
+  // something tells which of the two the root holds as current.
   let a: Fiber = fiber;
   let b: Fiber = alternate;
-  while (true) {
-    const parentA = a.return;
-    if (parentA === null) {
-      // We're at the root.
-      break;
-    }
+  for (let parentA = a.return; parentA !== null; parentA = a.return) {
     const parentB = parentA.alternate;
     if (parentB === null) {
-      // There is no alternate. This is an unusual case. Currently, it only
-      // happens when a Suspense component is hidden. An extra fragment fiber
-      // is inserted in between the Suspense fiber and its children. Skip
-      // over this extra fragment fiber and proceed to the next parent.
-      const nextParent = parentA.return;
-      if (nextParent !== null) {
-        a = b = nextParent;
-        continue;
+      // Only the fragment between a hidden Suspense boundary and its children has
+      // no alternate: step over it.
+      const grandparent = parentA.return;
+      if (grandparent === null) {
+        break;
       }
-      // If there's no parent, we're at the root.
-      break;
+      a = b = grandparent;
+      continue;
     }
 
-    // If both copies of the parent fiber point to the same child, we can
-    // assume that the child is current. This happens when we bailout on low
-    // priority: the bailed out fiber's child reuses the current child.
     if (parentA.child === parentB.child) {
-      let child = parentA.child;
-      while (child) {
-        if (child === a) {
-          // We've determined that A is the current branch.
-          assertIsMounted(parentA);
-          return fiber;
-        }
-        if (child === b) {
-          // We've determined that B is the current branch.
-          assertIsMounted(parentA);
-          return alternate;
-        }
-        child = child.sibling;
+      // Both parents share one child set, as after a bailout, so that set is the
+      // current one and whichever of a and b is in it is current.
+      const current = firstChildAmong(parentA, a, b);
+      if (current === null || getNearestMountedFiber(parentA) !== parentA) {
+        throwUnmounted();
       }
-
-      // We should never have an alternate for any mounting node. So the only
-      // way this could possibly happen is if this was unmounted, if at all.
-      throw new Error('Unable to find node on an unmounted component.');
+      return current === a ? fiber : alternate;
     }
 
-    if (a.return !== b.return) {
-      // The return pointer of A and the return pointer of B point to different
-      // fibers. We assume that return pointers never criss-cross, so A must
-      // belong to the child set of A.return, and B must belong to the child
-      // set of B.return.
-      a = parentA;
-      b = parentB;
-    } else {
-      // The return pointers point to the same fiber. We'll have to use the
-      // default, slow path: scan the child sets of each parent alternate to see
-      // which child belongs to which set.
-      //
-      // Search parent A's child set
-      let didFindChild = false;
-      let child = parentA.child;
-      while (child) {
-        if (child === a) {
-          didFindChild = true;
-          a = parentA;
-          b = parentB;
-          break;
-        }
-        if (child === b) {
-          didFindChild = true;
-          b = parentA;
-          a = parentB;
-          break;
-        }
-        child = child.sibling;
-      }
-      if (!didFindChild) {
-        // Search parent B's child set
-        child = parentB.child;
-        while (child) {
-          if (child === a) {
-            didFindChild = true;
-            a = parentB;
-            b = parentA;
-            break;
-          }
-          if (child === b) {
-            didFindChild = true;
-            b = parentB;
-            a = parentA;
-            break;
-          }
-          child = child.sibling;
-        }
-
-        if (!didFindChild) {
+    let aBelongsToParentA = true;
+    if (a.return === b.return) {
+      // Both point to the same parent, so look up which parent's child set holds
+      // which of them.
+      let found = firstChildAmong(parentA, a, b);
+      if (found !== null) {
+        aBelongsToParentA = found === a;
+      } else {
+        found = firstChildAmong(parentB, a, b);
+        if (found === null) {
           throw new Error(
             'Child was not found in either parent set. This indicates a bug ' +
               'in React related to the return pointer. Please file an issue.',
           );
         }
+        aBelongsToParentA = found === b;
       }
     }
+    a = aBelongsToParentA ? parentA : parentB;
+    b = aBelongsToParentA ? parentB : parentA;
 
     if (a.alternate !== b) {
       throw new Error(
@@ -244,90 +175,43 @@ export function findCurrentFiberUsingSlowPath(fiber: Fiber): Fiber | null {
     }
   }
 
-  // If the root is not a host container, we're in a disconnected tree. I.e.
-  // unmounted.
   if (a.tag !== HostRoot) {
-    throw new Error('Unable to find node on an unmounted component.');
+    throwUnmounted();
   }
-
-  if (a.stateNode.current === a) {
-    // We've determined that A is the current branch.
-    return fiber;
-  }
-  // Otherwise B has to be current branch.
-  return alternate;
+  return a.stateNode.current === a ? fiber : alternate;
 }
 
-export function findCurrentHostFiber(parent: Fiber): Fiber | null {
-  const currentParent = findCurrentFiberUsingSlowPath(parent);
-  return currentParent !== null
-    ? findCurrentHostFiberImpl(currentParent)
-    : null;
-}
-
-function findCurrentHostFiberImpl(node: Fiber): Fiber | null {
-  // Next we'll drill down this component to find the first HostComponent/Text.
-  const tag = node.tag;
-  if (
-    tag === HostComponent ||
-    tag === HostHoistable ||
-    tag === HostSingleton ||
-    tag === HostText
-  ) {
+function findFirstHostFiber(node: Fiber, skipPortals: boolean): Fiber | null {
+  if (node.tag === HostHoistable || isInstanceOrText(node)) {
     return node;
   }
-
-  let child = node.child;
-  while (child !== null) {
-    const match = findCurrentHostFiberImpl(child);
-    if (match !== null) {
-      return match;
-    }
-    child = child.sibling;
-  }
-
-  return null;
-}
-
-export function findCurrentHostFiberWithNoPortals(parent: Fiber): Fiber | null {
-  const currentParent = findCurrentFiberUsingSlowPath(parent);
-  return currentParent !== null
-    ? findCurrentHostFiberWithNoPortalsImpl(currentParent)
-    : null;
-}
-
-function findCurrentHostFiberWithNoPortalsImpl(node: Fiber): Fiber | null {
-  // Next we'll drill down this component to find the first HostComponent/Text.
-  const tag = node.tag;
-  if (
-    tag === HostComponent ||
-    tag === HostHoistable ||
-    tag === HostSingleton ||
-    tag === HostText
-  ) {
-    return node;
-  }
-
-  let child = node.child;
-  while (child !== null) {
-    if (child.tag !== HostPortal) {
-      const match = findCurrentHostFiberWithNoPortalsImpl(child);
+  for (let child = node.child; child !== null; child = child.sibling) {
+    if (!skipPortals || child.tag !== HostPortal) {
+      const match = findFirstHostFiber(child, skipPortals);
       if (match !== null) {
         return match;
       }
     }
-    child = child.sibling;
   }
-
   return null;
 }
 
+export function findCurrentHostFiber(parent: Fiber): Fiber | null {
+  const currentParent = findCurrentFiberUsingSlowPath(parent);
+  return currentParent && findFirstHostFiber(currentParent, false);
+}
+
+export function findCurrentHostFiberWithNoPortals(parent: Fiber): Fiber | null {
+  const currentParent = findCurrentFiberUsingSlowPath(parent);
+  return currentParent && findFirstHostFiber(currentParent, true);
+}
+
 export function isFiberSuspenseAndTimedOut(fiber: Fiber): boolean {
-  const memoizedState = fiber.memoizedState;
+  const state = fiber.memoizedState;
   return (
     fiber.tag === SuspenseComponent &&
-    memoizedState !== null &&
-    memoizedState.dehydrated === null
+    state !== null &&
+    state.dehydrated === null
   );
 }
 
@@ -335,13 +219,38 @@ export function doesFiberContain(
   parentFiber: Fiber,
   childFiber: Fiber,
 ): boolean {
-  let node: null | Fiber = childFiber;
-  const parentFiberAlternate = parentFiber.alternate;
-  while (node !== null) {
-    if (node === parentFiber || node === parentFiberAlternate) {
+  const parentAlternate = parentFiber.alternate;
+  for (let node: null | Fiber = childFiber; node !== null; node = node.return) {
+    if (node === parentFiber || node === parentAlternate) {
       return true;
     }
-    node = node.return;
+  }
+  return false;
+}
+
+// Calls fn on the host instances and texts of `child` and its siblings, in document
+// order, without entering hidden Offscreen trees, and below host instances only
+// when `deep`. Stops, returning true, when fn returns true.
+function traverseVisibleHosts<A, B, C>(
+  child: Fiber | null,
+  deep: boolean,
+  fn: (Fiber, A, B, C) => boolean,
+  a: A,
+  b: B,
+  c: C,
+): boolean {
+  for (; child !== null; child = child.sibling) {
+    const isHost = isInstanceOrText(child);
+    if (isHost && fn(child, a, b, c)) {
+      return true;
+    }
+    if (
+      !isHiddenOffscreen(child) &&
+      (deep || !isHost) &&
+      traverseVisibleHosts(child.child, deep, fn, a, b, c)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -353,14 +262,7 @@ export function traverseFragmentInstancesAndTextInstances<A, B, C>(
   b: B,
   c: C,
 ): void {
-  traverseVisibleInstancesAndTextInstances(
-    fragmentFiber.child,
-    false,
-    fn,
-    a,
-    b,
-    c,
-  );
+  traverseVisibleHosts(fragmentFiber.child, false, fn, a, b, c);
 }
 
 export function traverseFragmentInstancesAndTextInstancesDeeply<A, B, C>(
@@ -370,253 +272,182 @@ export function traverseFragmentInstancesAndTextInstancesDeeply<A, B, C>(
   b: B,
   c: C,
 ): void {
-  traverseVisibleInstancesAndTextInstances(
-    fragmentFiber.child,
-    true,
-    fn,
-    a,
-    b,
-    c,
-  );
-}
-
-function traverseVisibleInstancesAndTextInstances<A, B, C>(
-  child: Fiber | null,
-  searchWithinHosts: boolean,
-  fn: (Fiber, A, B, C) => boolean,
-  a: A,
-  b: B,
-  c: C,
-): boolean {
-  while (child !== null) {
-    const isHostNode =
-      child.tag === HostComponent ||
-      child.tag === HostSingleton ||
-      child.tag === HostText;
-    if (isHostNode && fn(child, a, b, c)) {
-      return true;
-    } else if (
-      child.tag === OffscreenComponent &&
-      child.memoizedState !== null
-    ) {
-      // Skip hidden subtrees
-    } else {
-      if (
-        (searchWithinHosts ||
-          (child.tag !== HostComponent && child.tag !== HostSingleton)) &&
-        traverseVisibleInstancesAndTextInstances(
-          child.child,
-          searchWithinHosts,
-          fn,
-          a,
-          b,
-          c,
-        )
-      ) {
-        return true;
-      }
-    }
-    child = child.sibling;
-  }
-  return false;
+  traverseVisibleHosts(fragmentFiber.child, true, fn, a, b, c);
 }
 
 export function getFragmentParentInstanceOrContainerFiber(
   fiber: Fiber,
 ): null | Fiber {
   let parent = fiber.return;
-  while (parent !== null) {
-    if (
-      parent.tag === HostRoot ||
-      parent.tag === HostComponent ||
-      parent.tag === HostSingleton
-    ) {
-      return parent;
-    }
+  while (parent !== null && !isInstanceOrContainer(parent)) {
     parent = parent.return;
   }
-
-  return null;
+  return parent;
 }
 
 export function getFragmentRootContainerInfo(fiber: Fiber): null | Container {
-  let parent = fiber.return;
-  while (parent !== null) {
+  for (let parent = fiber.return; parent !== null; parent = parent.return) {
     if (parent.tag === HostRoot) {
-      return parent.stateNode.containerInfo as Container;
+      return parent.stateNode.containerInfo;
     }
-    parent = parent.return;
+  }
+  return null;
+}
+
+function findEnclosingPortal(fiber: Fiber): null | Fiber {
+  for (
+    let parent = fiber.return;
+    parent !== null && !isInstanceOrContainer(parent);
+    parent = parent.return
+  ) {
+    if (parent.tag === HostPortal) {
+      return parent;
+    }
   }
   return null;
 }
 
 export function fiberIsPortaledIntoHost(fiber: Fiber): boolean {
-  let foundPortalParent = false;
-  let parent = fiber.return;
-  while (parent !== null) {
-    if (parent.tag === HostPortal) {
-      foundPortalParent = true;
-    }
-    if (
-      parent.tag === HostRoot ||
-      parent.tag === HostComponent ||
-      parent.tag === HostSingleton
-    ) {
-      break;
-    }
-    parent = parent.return;
-  }
-  return foundPortalParent;
+  return findEnclosingPortal(fiber) !== null;
 }
 
 export function getFragmentPortalContainerInfo(fiber: Fiber): null | Container {
-  let parent = fiber.return;
-  while (parent !== null) {
-    if (parent.tag === HostPortal) {
-      return parent.stateNode.containerInfo as Container;
-    }
-    if (
-      parent.tag === HostRoot ||
-      parent.tag === HostComponent ||
-      parent.tag === HostSingleton
-    ) {
-      break;
-    }
-    parent = parent.return;
-  }
-  return null;
+  const portal = findEnclosingPortal(fiber);
+  return portal === null ? null : portal.stateNode.containerInfo;
 }
 
+// [previous, next]: the host instances or texts right before and right after the
+// fiber among the visible children of its host parent.
 export function getFragmentInstanceOrTextInstanceSiblings(
   fiber: Fiber,
 ): [Fiber | null, Fiber | null] {
   const result: [Fiber | null, Fiber | null] = [null, null];
-  const parentHostFiber = getFragmentParentInstanceOrContainerFiber(fiber);
-  if (parentHostFiber === null) {
-    return result;
-  }
-
-  findFragmentInstanceOrTextInstanceSiblings(
-    result,
-    fiber,
-    parentHostFiber.child,
-    {foundSelf: false},
-  );
-  return result;
-}
-
-/**
- * Collects HostComponent, HostSingleton, and HostText siblings.
- * Returns true once the following host sibling has been found.
- */
-function findFragmentInstanceOrTextInstanceSiblings(
-  result: [Fiber | null, Fiber | null],
-  self: Fiber,
-  child: null | Fiber,
-  state: {foundSelf: boolean},
-): boolean {
-  while (child !== null) {
-    if (child === self) {
-      // Shared across recursive calls so ancestors can keep scanning for
-      // following host siblings after a nested empty fragment.
-      state.foundSelf = true;
-      child = child.sibling;
-      continue;
-    }
-    if (
-      child.tag === HostComponent ||
-      child.tag === HostSingleton ||
-      child.tag === HostText
-    ) {
-      if (state.foundSelf) {
-        result[1] = child;
-        return true;
-      } else {
+  let passedSelf = false;
+  function scan(child: null | Fiber): boolean {
+    for (; child !== null; child = child.sibling) {
+      if (child === fiber) {
+        passedSelf = true;
+      } else if (isInstanceOrText(child)) {
+        if (passedSelf) {
+          result[1] = child;
+          return true;
+        }
         result[0] = child;
-      }
-    } else if (
-      child.tag === OffscreenComponent &&
-      child.memoizedState !== null
-    ) {
-      // Skip hidden subtrees
-    } else {
-      if (
-        findFragmentInstanceOrTextInstanceSiblings(
-          result,
-          self,
-          child.child,
-          state,
-        )
-      ) {
+      } else if (!isHiddenOffscreen(child) && scan(child.child)) {
         return true;
       }
     }
-    child = child.sibling;
+    return false;
   }
-  return false;
+  const hostParent = getFragmentParentInstanceOrContainerFiber(fiber);
+  if (hostParent !== null) {
+    scan(hostParent.child);
+  }
+  return result;
 }
 
 export function getInstanceFromHostFiber<
   I: Instance | TextInstance | Container,
 >(fiber: Fiber): I {
-  switch (fiber.tag) {
-    case HostComponent:
-    case HostSingleton:
-    case HostText:
-      return fiber.stateNode;
-    case HostRoot:
-      return fiber.stateNode.containerInfo;
-    default:
-      throw new Error('Expected to find a host node. This is a bug in React.');
+  if (isInstanceOrText(fiber)) {
+    return fiber.stateNode;
   }
+  if (fiber.tag === HostRoot) {
+    return fiber.stateNode.containerInfo;
+  }
+  throw new Error('Expected to find a host node. This is a bug in React.');
 }
 
-let searchTarget = null;
-let searchBoundary = null;
-function pushSearchTarget(target: null | Fiber): void {
-  searchTarget = target;
+// Results of the traversal callbacks below, which are module functions so that a
+// search allocates nothing.
+let foundFiber: null | Fiber = null;
+let passedBoundary: boolean = false;
+
+function takeFoundFiber(): null | Fiber {
+  const found = foundFiber;
+  foundFiber = null;
+  passedBoundary = false;
+  return found;
 }
-function popSearchTarget(): null | Fiber {
-  return searchTarget;
+
+function findFirst(child: Fiber): boolean {
+  foundFiber = child;
+  return true;
 }
-function pushSearchBoundary(value: null | Fiber): void {
-  searchBoundary = value;
+
+function findTargetBeforeBoundary(
+  child: Fiber,
+  target: Fiber,
+  boundary: Fiber,
+): boolean {
+  if (child !== boundary && child === target) {
+    foundFiber = child;
+  }
+  return child === target || child === boundary;
 }
-function popSearchBoundary(): null | Fiber {
-  return searchBoundary;
+
+function findTargetAfterBoundary(
+  child: Fiber,
+  target: Fiber,
+  boundary: Fiber,
+): boolean {
+  if (child === boundary) {
+    passedBoundary = true;
+    return false;
+  }
+  if (child === target && passedBoundary) {
+    foundFiber = child;
+  }
+  return child === target;
 }
 
 export function getNextSiblingInstanceOrTextInstanceFiber(
   fiber: Fiber,
 ): null | Fiber {
-  traverseVisibleInstancesAndTextInstances(
-    fiber.sibling,
-    false,
-    findNextSibling,
-  );
-  const sibling = popSearchTarget();
-  pushSearchTarget(null);
-  return sibling;
+  traverseVisibleHosts(fiber.sibling, false, findFirst);
+  return takeFoundFiber();
 }
 
-function findNextSibling(child: Fiber): boolean {
-  pushSearchTarget(child);
-  return true;
+function getHostParent(fiber: Fiber | null): Fiber | null {
+  return fiber === null
+    ? null
+    : getFragmentParentInstanceOrContainerFiber(fiber);
+}
+
+function searchFromCommonAncestor(
+  fiber: Fiber,
+  otherFiber: Fiber,
+  check: (Fiber, Fiber, Fiber) => boolean,
+): boolean {
+  const ancestor = getLowestCommonAncestor(fiber, otherFiber, getHostParent);
+  if (ancestor === null) {
+    return false;
+  }
+  traverseVisibleHosts(ancestor, true, check, otherFiber, fiber);
+  return takeFoundFiber() !== null;
+}
+
+// Whether otherFiber comes before fiber in document order.
+export function isFiberPreceding(fiber: Fiber, otherFiber: Fiber): boolean {
+  return searchFromCommonAncestor(fiber, otherFiber, findTargetBeforeBoundary);
+}
+
+// Whether otherFiber comes after fiber in document order.
+export function isFiberFollowing(fiber: Fiber, otherFiber: Fiber): boolean {
+  return searchFromCommonAncestor(fiber, otherFiber, findTargetAfterBoundary);
 }
 
 export function isFiberContainedByFragment(
   fiber: Fiber,
   fragmentFiber: Fiber,
 ): boolean {
-  let current: Fiber | null = fiber;
-  while (current !== null) {
+  for (let node: Fiber | null = fiber; node !== null; node = node.return) {
     if (
-      current.tag === Fragment &&
-      (current === fragmentFiber || current.alternate === fragmentFiber)
+      node.tag === Fragment &&
+      (node === fragmentFiber || node.alternate === fragmentFiber)
     ) {
       return true;
     }
-    current = current.return;
   }
   return false;
 }
@@ -625,153 +456,44 @@ export function isFragmentContainedByFiber(
   fragmentFiber: Fiber,
   otherFiber: Fiber,
 ): boolean {
-  let current: Fiber | null = fragmentFiber;
-  const fiberHostParent: Fiber | null =
-    getFragmentParentInstanceOrContainerFiber(fragmentFiber);
-  while (current !== null) {
+  const hostParent = getFragmentParentInstanceOrContainerFiber(fragmentFiber);
+  for (let node: Fiber | null = fragmentFiber; node !== null; ) {
     if (
-      (current.tag === HostComponent ||
-        current.tag === HostRoot ||
-        current.tag === HostSingleton) &&
-      (current === fiberHostParent || current.alternate === fiberHostParent)
+      isInstanceOrContainer(node) &&
+      (node === hostParent || node.alternate === hostParent)
     ) {
       return true;
     }
-    current = current.return;
+    node = node.return;
   }
   return false;
 }
 
-export function isFiberPreceding(fiber: Fiber, otherFiber: Fiber): boolean {
-  const commonAncestor = getLowestCommonAncestor(
-    fiber,
-    otherFiber,
-    getParentForFragmentAncestors,
-  );
-  if (commonAncestor === null) {
-    return false;
-  }
-  traverseVisibleInstancesAndTextInstances(
-    commonAncestor,
-    true,
-    isFiberPrecedingCheck,
-    otherFiber,
-    fiber,
-  );
-  const target = popSearchTarget();
-  pushSearchTarget(null);
-  return target !== null;
-}
-
-function isFiberPrecedingCheck(
-  child: Fiber,
-  target: Fiber,
-  boundary: Fiber,
-): boolean {
-  if (child === boundary) {
-    return true;
-  }
-  if (child === target) {
-    pushSearchTarget(child);
-    return true;
-  }
-  return false;
-}
-
-export function isFiberFollowing(fiber: Fiber, otherFiber: Fiber): boolean {
-  const commonAncestor = getLowestCommonAncestor(
-    fiber,
-    otherFiber,
-    getParentForFragmentAncestors,
-  );
-  if (commonAncestor === null) {
-    return false;
-  }
-  traverseVisibleInstancesAndTextInstances(
-    commonAncestor,
-    true,
-    isFiberFollowingCheck,
-    otherFiber,
-    fiber,
-  );
-  const target = popSearchTarget();
-  pushSearchTarget(null);
-  pushSearchBoundary(null);
-  return target !== null;
-}
-
-function isFiberFollowingCheck(
-  child: Fiber,
-  target: Fiber,
-  boundary: Fiber,
-): boolean {
-  if (child === boundary) {
-    pushSearchBoundary(child);
-    return false;
-  }
-  if (child === target) {
-    // The target is only following if we already found the boundary.
-    if (popSearchBoundary() !== null) {
-      pushSearchTarget(child);
-    }
-    return true;
-  }
-  return false;
-}
-
-function getParentForFragmentAncestors(inst: Fiber | null): Fiber | null {
-  if (inst === null) {
-    return null;
-  }
-  do {
-    inst = inst === null ? null : inst.return;
-  } while (
-    inst &&
-    inst.tag !== HostComponent &&
-    inst.tag !== HostSingleton &&
-    inst.tag !== HostRoot
-  );
-  if (inst) {
-    return inst;
-  }
-  return null;
-}
-
-/**
- * Return the lowest common ancestor of A and B, or null if they are in
- * different trees.
- */
+// Null when the two are in different trees. A fiber and its alternate count as
+// the same node.
 export function getLowestCommonAncestor(
   instA: Fiber,
   instB: Fiber,
   getParent: (inst: Fiber | null) => Fiber | null,
 ): Fiber | null {
+  const depthOf = (node: null | Fiber) => {
+    let depth = 0;
+    for (; node; node = getParent(node)) {
+      depth++;
+    }
+    return depth;
+  };
   let nodeA: null | Fiber = instA;
   let nodeB: null | Fiber = instB;
-  let depthA = 0;
-  for (let tempA: null | Fiber = nodeA; tempA; tempA = getParent(tempA)) {
-    depthA++;
-  }
-  let depthB = 0;
-  for (let tempB: null | Fiber = nodeB; tempB; tempB = getParent(tempB)) {
-    depthB++;
-  }
-
-  // If A is deeper, crawl up.
-  while (depthA - depthB > 0) {
+  let depthA = depthOf(nodeA);
+  let depthB = depthOf(nodeB);
+  for (; depthA > depthB; depthA--) {
     nodeA = getParent(nodeA);
-    depthA--;
   }
-
-  // If B is deeper, crawl up.
-  while (depthB - depthA > 0) {
+  for (; depthB > depthA; depthB--) {
     nodeB = getParent(nodeB);
-    depthB--;
   }
-
-  // Walk in lockstep until we find a match.
-  let depth = depthA;
-  while (depth--) {
+  for (; depthA > 0; depthA--) {
     if (nodeA === nodeB || (nodeB !== null && nodeA === nodeB.alternate)) {
       return nodeA;
     }

@@ -7,10 +7,6 @@
  * @flow
  */
 
-import type {Fiber} from './ReactInternalTypes';
-import type {Lanes} from './ReactFiberLane';
-import type {UpdateQueue} from './ReactFiberClassUpdateQueue';
-
 import {
   LayoutStatic,
   Update,
@@ -29,9 +25,7 @@ import getComponentNameFromType from 'shared/getComponentNameFromType';
 import assign from 'shared/assign';
 import isArray from 'shared/isArray';
 import {REACT_CONTEXT_TYPE, REACT_CONSUMER_TYPE} from 'shared/ReactSymbols';
-
 import {NoMode, StrictLegacyMode, StrictEffectsMode} from './ReactTypeOfMode';
-
 import {
   enqueueUpdate,
   entangleTransitions,
@@ -64,660 +58,472 @@ import {startUpdateTimerByLane} from './ReactProfilerTimer';
 
 const fakeInternalInstance = {};
 
-let didWarnAboutStateAssignmentForComponent;
-let didWarnAboutUninitializedState;
-let didWarnAboutGetSnapshotBeforeUpdateWithoutDidUpdate;
-let didWarnAboutLegacyLifecyclesAndDerivedState;
-let didWarnAboutUndefinedDerivedState;
-let didWarnAboutDirectlyAssigningPropsToState;
-let didWarnAboutContextTypeAndContextTypes;
-let didWarnAboutContextTypes;
-let didWarnAboutChildContextTypes;
-let didWarnAboutInvalidateContextType;
-let didWarnOnInvalidCallback;
+// DEV warn-once registries. Keys are component names, except where noted.
+const warnedStateAssignment = new Set();
+const warnedUninitializedState = new Set();
+const warnedSnapshotWithoutDidUpdate = new Set(); // constructors
+const warnedLegacyLifecycles = new Set();
+const warnedUndefinedDerivedState = new Set();
+const warnedPropsAsState = new Set();
+const warnedContextTypeAndContextTypes = new Set(); // constructors
+const warnedContextTypes = new Set(); // constructors
+const warnedChildContextTypes = new Set(); // constructors
+const warnedInvalidContextType = new Set(); // constructors
+const warnedInvalidCallback = new Set(); // String(callback)
 
 if (__DEV__) {
-  didWarnAboutStateAssignmentForComponent = new Set<string>();
-  didWarnAboutUninitializedState = new Set<string>();
-  didWarnAboutGetSnapshotBeforeUpdateWithoutDidUpdate = new Set<string>();
-  didWarnAboutLegacyLifecyclesAndDerivedState = new Set<string>();
-  didWarnAboutDirectlyAssigningPropsToState = new Set<string>();
-  didWarnAboutUndefinedDerivedState = new Set<string>();
-  didWarnAboutContextTypeAndContextTypes = new Set<string>();
-  didWarnAboutContextTypes = new Set<mixed>();
-  didWarnAboutChildContextTypes = new Set<mixed>();
-  didWarnAboutInvalidateContextType = new Set<string>();
-  didWarnOnInvalidCallback = new Set<string>();
-
   Object.freeze(fakeInternalInstance);
 }
 
-function warnOnInvalidCallback(callback: mixed) {
-  if (__DEV__) {
-    if (callback === null || typeof callback === 'function') {
-      return;
-    }
-    // eslint-disable-next-line react-internal/safe-string-coercion
-    const key = String(callback);
-    if (!didWarnOnInvalidCallback.has(key)) {
-      didWarnOnInvalidCallback.add(key);
-      console.error(
-        'Expected the last optional `callback` argument to be a ' +
-          'function. Instead received: %s.',
-        callback,
-      );
-    }
+const isFn = value => typeof value === 'function';
+const nameOf = ctor => getComponentNameFromType(ctor) || 'Component';
+
+// True the first time `key` is seen in `registry`.
+function firstTime(registry, key) {
+  if (registry.has(key)) {
+    return false;
   }
+  registry.add(key);
+  return true;
 }
 
-function warnOnUndefinedDerivedState(type: any, partialState: any) {
-  if (__DEV__) {
-    if (partialState === undefined) {
-      const componentName = getComponentNameFromType(type) || 'Component';
-      if (!didWarnAboutUndefinedDerivedState.has(componentName)) {
-        didWarnAboutUndefinedDerivedState.add(componentName);
-        console.error(
-          '%s.getDerivedStateFromProps(): A valid state object (or null) must be returned. ' +
-            'You have returned undefined.',
-          componentName,
-        );
-      }
+// DEV: in StrictLegacyMode, runs `fn` a second time with DevTools told to mute logs, and
+// returns the second result.
+function doubleInvokeInStrictMode(workInProgress, firstResult, fn) {
+  if (__DEV__ && workInProgress.mode & StrictLegacyMode) {
+    setIsStrictModeForDevtools(true);
+    try {
+      return fn();
+    } finally {
+      setIsStrictModeForDevtools(false);
     }
   }
+  return firstResult;
 }
 
 function applyDerivedStateFromProps(
-  workInProgress: Fiber,
-  ctor: any,
-  getDerivedStateFromProps: (props: any, state: any) => any,
-  nextProps: any,
+  workInProgress,
+  ctor,
+  getDerivedStateFromProps,
+  nextProps,
 ) {
   const prevState = workInProgress.memoizedState;
-  let partialState = getDerivedStateFromProps(nextProps, prevState);
-  if (__DEV__) {
-    if (workInProgress.mode & StrictLegacyMode) {
-      setIsStrictModeForDevtools(true);
-      try {
-        // Invoke the function an extra time to help detect side-effects.
-        partialState = getDerivedStateFromProps(nextProps, prevState);
-      } finally {
-        setIsStrictModeForDevtools(false);
-      }
+  const derive = () => getDerivedStateFromProps(nextProps, prevState);
+  const partialState = doubleInvokeInStrictMode(workInProgress, derive(), derive);
+  if (__DEV__ && partialState === undefined) {
+    const componentName = nameOf(ctor);
+    if (firstTime(warnedUndefinedDerivedState, componentName)) {
+      console.error(
+        '%s.getDerivedStateFromProps(): A valid state object (or null) must be returned. You have returned undefined.',
+        componentName,
+      );
     }
-    warnOnUndefinedDerivedState(ctor, partialState);
   }
-  // Merge the partial state and the previous state.
   const memoizedState =
-    partialState === null || partialState === undefined
-      ? prevState
-      : assign({}, prevState, partialState);
+    partialState == null ? prevState : assign({}, prevState, partialState);
   workInProgress.memoizedState = memoizedState;
 
-  // Once the update queue is empty, persist the derived state onto the
-  // base state.
+  // With an empty queue the derived state is also the base state.
   if (workInProgress.lanes === NoLanes) {
-    // Queue is always non-null for classes
-    const updateQueue: UpdateQueue<any> = workInProgress.updateQueue as any;
-    updateQueue.baseState = memoizedState;
+    workInProgress.updateQueue.baseState = memoizedState;
+  }
+}
+
+function scheduleClassUpdate(inst, tag, payload, callback, method) {
+  const fiber = getInstance(inst);
+  const lane = requestUpdateLane(fiber);
+
+  const update = createUpdate(lane);
+  if (tag !== null) {
+    update.tag = tag;
+  }
+  if (tag !== ForceUpdate) {
+    update.payload = payload;
+  }
+  if (callback !== undefined && callback !== null) {
+    if (
+      __DEV__ &&
+      !isFn(callback) &&
+      firstTime(warnedInvalidCallback, String(callback))
+    ) {
+      console.error(
+        'Expected the last optional `callback` argument to be a function. Instead received: %s.',
+        callback,
+      );
+    }
+    update.callback = callback;
+  }
+
+  const root = enqueueUpdate(fiber, update, lane);
+  if (root !== null) {
+    startUpdateTimerByLane(lane, method, fiber);
+    scheduleUpdateOnFiber(root, fiber, lane);
+    entangleTransitions(root, fiber, lane);
+  }
+
+  if (enableSchedulingProfiler) {
+    if (tag === ForceUpdate) {
+      markForceUpdateScheduled(fiber, lane);
+    } else {
+      markStateUpdateScheduled(fiber, lane);
+    }
   }
 }
 
 const classComponentUpdater = {
-  // $FlowFixMe[missing-local-annot]
-  enqueueSetState(inst: any, payload: any, callback) {
-    const fiber = getInstance(inst);
-    const lane = requestUpdateLane(fiber);
-
-    const update = createUpdate(lane);
-    update.payload = payload;
-    if (callback !== undefined && callback !== null) {
-      if (__DEV__) {
-        warnOnInvalidCallback(callback);
-      }
-      update.callback = callback;
-    }
-
-    const root = enqueueUpdate(fiber, update, lane);
-    if (root !== null) {
-      startUpdateTimerByLane(lane, 'this.setState()', fiber);
-      scheduleUpdateOnFiber(root, fiber, lane);
-      entangleTransitions(root, fiber, lane);
-    }
-
-    if (enableSchedulingProfiler) {
-      markStateUpdateScheduled(fiber, lane);
-    }
+  enqueueSetState(inst, payload, callback) {
+    scheduleClassUpdate(inst, null, payload, callback, 'this.setState()');
   },
-  enqueueReplaceState(inst: any, payload: any, callback: null) {
-    const fiber = getInstance(inst);
-    const lane = requestUpdateLane(fiber);
-
-    const update = createUpdate(lane);
-    update.tag = ReplaceState;
-    update.payload = payload;
-
-    if (callback !== undefined && callback !== null) {
-      if (__DEV__) {
-        warnOnInvalidCallback(callback);
-      }
-      update.callback = callback;
-    }
-
-    const root = enqueueUpdate(fiber, update, lane);
-    if (root !== null) {
-      startUpdateTimerByLane(lane, 'this.replaceState()', fiber);
-      scheduleUpdateOnFiber(root, fiber, lane);
-      entangleTransitions(root, fiber, lane);
-    }
-
-    if (enableSchedulingProfiler) {
-      markStateUpdateScheduled(fiber, lane);
-    }
+  enqueueReplaceState(inst, payload, callback) {
+    scheduleClassUpdate(
+      inst,
+      ReplaceState,
+      payload,
+      callback,
+      'this.replaceState()',
+    );
   },
-  // $FlowFixMe[missing-local-annot]
-  enqueueForceUpdate(inst: any, callback) {
-    const fiber = getInstance(inst);
-    const lane = requestUpdateLane(fiber);
-
-    const update = createUpdate(lane);
-    update.tag = ForceUpdate;
-
-    if (callback !== undefined && callback !== null) {
-      if (__DEV__) {
-        warnOnInvalidCallback(callback);
-      }
-      update.callback = callback;
-    }
-
-    const root = enqueueUpdate(fiber, update, lane);
-    if (root !== null) {
-      startUpdateTimerByLane(lane, 'this.forceUpdate()', fiber);
-      scheduleUpdateOnFiber(root, fiber, lane);
-      entangleTransitions(root, fiber, lane);
-    }
-
-    if (enableSchedulingProfiler) {
-      markForceUpdateScheduled(fiber, lane);
-    }
+  enqueueForceUpdate(inst, callback) {
+    scheduleClassUpdate(inst, ForceUpdate, null, callback, 'this.forceUpdate()');
   },
 };
 
 function checkShouldComponentUpdate(
-  workInProgress: Fiber,
-  ctor: any,
-  oldProps: any,
-  newProps: any,
-  oldState: any,
-  newState: any,
-  nextContext: any,
+  workInProgress,
+  ctor,
+  oldProps,
+  newProps,
+  oldState,
+  newState,
+  nextContext,
 ) {
   const instance = workInProgress.stateNode;
-  if (typeof instance.shouldComponentUpdate === 'function') {
-    let shouldUpdate = instance.shouldComponentUpdate(
-      newProps,
-      newState,
-      nextContext,
-    );
-    if (__DEV__) {
-      if (workInProgress.mode & StrictLegacyMode) {
-        setIsStrictModeForDevtools(true);
-        try {
-          // Invoke the function an extra time to help detect side-effects.
-          shouldUpdate = instance.shouldComponentUpdate(
-            newProps,
-            newState,
-            nextContext,
-          );
-        } finally {
-          setIsStrictModeForDevtools(false);
-        }
-      }
-      if (shouldUpdate === undefined) {
-        console.error(
-          '%s.shouldComponentUpdate(): Returned undefined instead of a ' +
-            'boolean value. Make sure to return true or false.',
-          getComponentNameFromType(ctor) || 'Component',
-        );
-      }
+  if (isFn(instance.shouldComponentUpdate)) {
+    const ask = () =>
+      instance.shouldComponentUpdate(newProps, newState, nextContext);
+    const shouldUpdate = doubleInvokeInStrictMode(workInProgress, ask(), ask);
+    if (__DEV__ && shouldUpdate === undefined) {
+      console.error(
+        '%s.shouldComponentUpdate(): Returned undefined instead of a boolean value. Make sure to return true or false.',
+        nameOf(ctor),
+      );
     }
-
     return shouldUpdate;
   }
-
   if (ctor.prototype && ctor.prototype.isPureReactComponent) {
-    return (
-      !shallowEqual(oldProps, newProps) || !shallowEqual(oldState, newState)
-    );
+    return !shallowEqual(oldProps, newProps) || !shallowEqual(oldState, newState);
   }
-
   return true;
 }
 
-function checkClassInstance(workInProgress: Fiber, ctor: any, newProps: any) {
+// DEV only: reports mistakes in how the class and its instance are defined.
+function checkClassInstance(workInProgress, ctor, newProps) {
   const instance = workInProgress.stateNode;
-  if (__DEV__) {
-    const name = getComponentNameFromType(ctor) || 'Component';
-    const renderPresent = instance.render;
+  const name = nameOf(ctor);
+  const proto = ctor.prototype;
 
-    if (!renderPresent) {
-      if (ctor.prototype && typeof ctor.prototype.render === 'function') {
-        console.error(
-          'No `render` method found on the %s ' +
-            'instance: did you accidentally return an object from the constructor?',
-          name,
-        );
-      } else {
-        console.error(
-          'No `render` method found on the %s ' +
-            'instance: you may have forgotten to define `render`.',
-          name,
-        );
-      }
-    }
+  if (!instance.render) {
+    console.error(
+      proto && isFn(proto.render)
+        ? 'No `render` method found on the %s instance: did you accidentally return an object from the constructor?'
+        : 'No `render` method found on the %s instance: you may have forgotten to define `render`.',
+      name,
+    );
+  }
+  if (
+    instance.getInitialState &&
+    !instance.getInitialState.isReactClassApproved &&
+    !instance.state
+  ) {
+    console.error(
+      'getInitialState was defined on %s, a plain JavaScript class. This is only supported for classes created using React.createClass. Did you mean to define a state property instead?',
+      name,
+    );
+  }
+  if (instance.getDefaultProps && !instance.getDefaultProps.isReactClassApproved) {
+    console.error(
+      'getDefaultProps was defined on %s, a plain JavaScript class. This is only supported for classes created using React.createClass. Use a static property to define defaultProps instead.',
+      name,
+    );
+  }
+  if (instance.contextType) {
+    console.error(
+      'contextType was defined as an instance property on %s. Use a static property to define contextType instead.',
+      name,
+    );
+  }
 
-    if (
-      instance.getInitialState &&
-      !instance.getInitialState.isReactClassApproved &&
-      !instance.state
-    ) {
+  if (!disableLegacyContext) {
+    if (instance.contextTypes) {
       console.error(
-        'getInitialState was defined on %s, a plain JavaScript class. ' +
-          'This is only supported for classes created using React.createClass. ' +
-          'Did you mean to define a state property instead?',
-        name,
-      );
-    }
-    if (
-      instance.getDefaultProps &&
-      !instance.getDefaultProps.isReactClassApproved
-    ) {
-      console.error(
-        'getDefaultProps was defined on %s, a plain JavaScript class. ' +
-          'This is only supported for classes created using React.createClass. ' +
-          'Use a static property to define defaultProps instead.',
-        name,
-      );
-    }
-    if (instance.contextType) {
-      console.error(
-        'contextType was defined as an instance property on %s. Use a static ' +
-          'property to define contextType instead.',
-        name,
-      );
-    }
-
-    if (disableLegacyContext) {
-      if (ctor.childContextTypes && !didWarnAboutChildContextTypes.has(ctor)) {
-        didWarnAboutChildContextTypes.add(ctor);
-        console.error(
-          '%s uses the legacy childContextTypes API which was removed in React 19. ' +
-            'Use React.createContext() instead. (https://react.dev/link/legacy-context)',
-          name,
-        );
-      }
-      if (ctor.contextTypes && !didWarnAboutContextTypes.has(ctor)) {
-        didWarnAboutContextTypes.add(ctor);
-        console.error(
-          '%s uses the legacy contextTypes API which was removed in React 19. ' +
-            'Use React.createContext() with static contextType instead. ' +
-            '(https://react.dev/link/legacy-context)',
-          name,
-        );
-      }
-    } else {
-      if (instance.contextTypes) {
-        console.error(
-          'contextTypes was defined as an instance property on %s. Use a static ' +
-            'property to define contextTypes instead.',
-          name,
-        );
-      }
-
-      if (
-        ctor.contextType &&
-        ctor.contextTypes &&
-        !didWarnAboutContextTypeAndContextTypes.has(ctor)
-      ) {
-        didWarnAboutContextTypeAndContextTypes.add(ctor);
-        console.error(
-          '%s declares both contextTypes and contextType static properties. ' +
-            'The legacy contextTypes property will be ignored.',
-          name,
-        );
-      }
-      if (ctor.childContextTypes && !didWarnAboutChildContextTypes.has(ctor)) {
-        didWarnAboutChildContextTypes.add(ctor);
-        console.error(
-          '%s uses the legacy childContextTypes API which will soon be removed. ' +
-            'Use React.createContext() instead. (https://react.dev/link/legacy-context)',
-          name,
-        );
-      }
-      if (ctor.contextTypes && !didWarnAboutContextTypes.has(ctor)) {
-        didWarnAboutContextTypes.add(ctor);
-        console.error(
-          '%s uses the legacy contextTypes API which will soon be removed. ' +
-            'Use React.createContext() with static contextType instead. ' +
-            '(https://react.dev/link/legacy-context)',
-          name,
-        );
-      }
-    }
-
-    if (typeof instance.componentShouldUpdate === 'function') {
-      console.error(
-        '%s has a method called ' +
-          'componentShouldUpdate(). Did you mean shouldComponentUpdate()? ' +
-          'The name is phrased as a question because the function is ' +
-          'expected to return a value.',
+        'contextTypes was defined as an instance property on %s. Use a static property to define contextTypes instead.',
         name,
       );
     }
     if (
-      ctor.prototype &&
-      ctor.prototype.isPureReactComponent &&
-      typeof instance.shouldComponentUpdate !== 'undefined'
+      ctor.contextType &&
+      ctor.contextTypes &&
+      firstTime(warnedContextTypeAndContextTypes, ctor)
     ) {
       console.error(
-        '%s has a method called shouldComponentUpdate(). ' +
-          'shouldComponentUpdate should not be used when extending React.PureComponent. ' +
-          'Please extend React.Component if shouldComponentUpdate is used.',
-        getComponentNameFromType(ctor) || 'A pure component',
-      );
-    }
-    if (typeof instance.componentDidUnmount === 'function') {
-      console.error(
-        '%s has a method called ' +
-          'componentDidUnmount(). But there is no such lifecycle method. ' +
-          'Did you mean componentWillUnmount()?',
-        name,
-      );
-    }
-    if (typeof instance.componentDidReceiveProps === 'function') {
-      console.error(
-        '%s has a method called ' +
-          'componentDidReceiveProps(). But there is no such lifecycle method. ' +
-          'If you meant to update the state in response to changing props, ' +
-          'use componentWillReceiveProps(). If you meant to fetch data or ' +
-          'run side-effects or mutations after React has updated the UI, use componentDidUpdate().',
-        name,
-      );
-    }
-    if (typeof instance.componentWillRecieveProps === 'function') {
-      console.error(
-        '%s has a method called ' +
-          'componentWillRecieveProps(). Did you mean componentWillReceiveProps()?',
-        name,
-      );
-    }
-    if (typeof instance.UNSAFE_componentWillRecieveProps === 'function') {
-      console.error(
-        '%s has a method called ' +
-          'UNSAFE_componentWillRecieveProps(). Did you mean UNSAFE_componentWillReceiveProps()?',
-        name,
-      );
-    }
-    const hasMutatedProps = instance.props !== newProps;
-    if (instance.props !== undefined && hasMutatedProps) {
-      console.error(
-        'When calling super() in `%s`, make sure to pass ' +
-          "up the same props that your component's constructor was passed.",
-        name,
-      );
-    }
-    if (instance.defaultProps) {
-      console.error(
-        'Setting defaultProps as an instance property on %s is not supported and will be ignored.' +
-          ' Instead, define defaultProps as a static property on %s.',
-        name,
-        name,
-      );
-    }
-
-    if (
-      typeof instance.getSnapshotBeforeUpdate === 'function' &&
-      typeof instance.componentDidUpdate !== 'function' &&
-      !didWarnAboutGetSnapshotBeforeUpdateWithoutDidUpdate.has(ctor)
-    ) {
-      didWarnAboutGetSnapshotBeforeUpdateWithoutDidUpdate.add(ctor);
-      console.error(
-        '%s: getSnapshotBeforeUpdate() should be used with componentDidUpdate(). ' +
-          'This component defines getSnapshotBeforeUpdate() only.',
-        getComponentNameFromType(ctor),
-      );
-    }
-
-    if (typeof instance.getDerivedStateFromProps === 'function') {
-      console.error(
-        '%s: getDerivedStateFromProps() is defined as an instance method ' +
-          'and will be ignored. Instead, declare it as a static method.',
-        name,
-      );
-    }
-    if (typeof instance.getDerivedStateFromError === 'function') {
-      console.error(
-        '%s: getDerivedStateFromError() is defined as an instance method ' +
-          'and will be ignored. Instead, declare it as a static method.',
-        name,
-      );
-    }
-    if (typeof ctor.getSnapshotBeforeUpdate === 'function') {
-      console.error(
-        '%s: getSnapshotBeforeUpdate() is defined as a static method ' +
-          'and will be ignored. Instead, declare it as an instance method.',
-        name,
-      );
-    }
-    const state = instance.state;
-    if (state && (typeof state !== 'object' || isArray(state))) {
-      console.error('%s.state: must be set to an object or null', name);
-    }
-    if (
-      typeof instance.getChildContext === 'function' &&
-      typeof ctor.childContextTypes !== 'object'
-    ) {
-      console.error(
-        '%s.getChildContext(): childContextTypes must be defined in order to ' +
-          'use getChildContext().',
+        '%s declares both contextTypes and contextType static properties. The legacy contextTypes property will be ignored.',
         name,
       );
     }
   }
+  const removal = disableLegacyContext
+    ? 'was removed in React 19'
+    : 'will soon be removed';
+  if (ctor.childContextTypes && firstTime(warnedChildContextTypes, ctor)) {
+    console.error(
+      `%s uses the legacy childContextTypes API which ${removal}. Use React.createContext() instead. (https://react.dev/link/legacy-context)`,
+      name,
+    );
+  }
+  if (ctor.contextTypes && firstTime(warnedContextTypes, ctor)) {
+    console.error(
+      `%s uses the legacy contextTypes API which ${removal}. Use React.createContext() with static contextType instead. (https://react.dev/link/legacy-context)`,
+      name,
+    );
+  }
+
+  if (isFn(instance.componentShouldUpdate)) {
+    console.error(
+      '%s has a method called componentShouldUpdate(). Did you mean shouldComponentUpdate()? The name is phrased as a question because the function is expected to return a value.',
+      name,
+    );
+  }
+  if (
+    proto &&
+    proto.isPureReactComponent &&
+    typeof instance.shouldComponentUpdate !== 'undefined'
+  ) {
+    console.error(
+      '%s has a method called shouldComponentUpdate(). shouldComponentUpdate should not be used when extending React.PureComponent. Please extend React.Component if shouldComponentUpdate is used.',
+      getComponentNameFromType(ctor) || 'A pure component',
+    );
+  }
+  if (isFn(instance.componentDidUnmount)) {
+    console.error(
+      '%s has a method called componentDidUnmount(). But there is no such lifecycle method. Did you mean componentWillUnmount()?',
+      name,
+    );
+  }
+  if (isFn(instance.componentDidReceiveProps)) {
+    console.error(
+      '%s has a method called componentDidReceiveProps(). But there is no such lifecycle method. ' +
+        'If you meant to update the state in response to changing props, use componentWillReceiveProps(). ' +
+        'If you meant to fetch data or run side-effects or mutations after React has updated the UI, use componentDidUpdate().',
+      name,
+    );
+  }
+  if (isFn(instance.componentWillRecieveProps)) {
+    console.error(
+      '%s has a method called componentWillRecieveProps(). Did you mean componentWillReceiveProps()?',
+      name,
+    );
+  }
+  if (isFn(instance.UNSAFE_componentWillRecieveProps)) {
+    console.error(
+      '%s has a method called UNSAFE_componentWillRecieveProps(). Did you mean UNSAFE_componentWillReceiveProps()?',
+      name,
+    );
+  }
+  if (instance.props !== undefined && instance.props !== newProps) {
+    console.error(
+      "When calling super() in `%s`, make sure to pass up the same props that your component's constructor was passed.",
+      name,
+    );
+  }
+  if (instance.defaultProps) {
+    console.error(
+      'Setting defaultProps as an instance property on %s is not supported and will be ignored. Instead, define defaultProps as a static property on %s.',
+      name,
+      name,
+    );
+  }
+  if (
+    isFn(instance.getSnapshotBeforeUpdate) &&
+    !isFn(instance.componentDidUpdate) &&
+    firstTime(warnedSnapshotWithoutDidUpdate, ctor)
+  ) {
+    console.error(
+      '%s: getSnapshotBeforeUpdate() should be used with componentDidUpdate(). This component defines getSnapshotBeforeUpdate() only.',
+      getComponentNameFromType(ctor),
+    );
+  }
+  if (isFn(instance.getDerivedStateFromProps)) {
+    console.error(
+      '%s: getDerivedStateFromProps() is defined as an instance method and will be ignored. Instead, declare it as a static method.',
+      name,
+    );
+  }
+  if (isFn(instance.getDerivedStateFromError)) {
+    console.error(
+      '%s: getDerivedStateFromError() is defined as an instance method and will be ignored. Instead, declare it as a static method.',
+      name,
+    );
+  }
+  if (isFn(ctor.getSnapshotBeforeUpdate)) {
+    console.error(
+      '%s: getSnapshotBeforeUpdate() is defined as a static method and will be ignored. Instead, declare it as an instance method.',
+      name,
+    );
+  }
+  const state = instance.state;
+  if (state && (typeof state !== 'object' || isArray(state))) {
+    console.error('%s.state: must be set to an object or null', name);
+  }
+  if (
+    isFn(instance.getChildContext) &&
+    typeof ctor.childContextTypes !== 'object'
+  ) {
+    console.error(
+      '%s.getChildContext(): childContextTypes must be defined in order to use getChildContext().',
+      name,
+    );
+  }
 }
 
-function constructClassInstance(
-  workInProgress: Fiber,
-  ctor: any,
-  props: any,
-): any {
+function warnAboutInvalidContextType(ctor) {
+  const contextType = ctor.contextType;
+  const valid =
+    contextType === null ||
+    (contextType !== undefined && contextType.$$typeof === REACT_CONTEXT_TYPE);
+  if (valid || !firstTime(warnedInvalidContextType, ctor)) {
+    return;
+  }
+  let addendum;
+  if (contextType === undefined) {
+    addendum =
+      ' However, it is set to undefined. This can be caused by a typo or by mixing up named and default imports. ' +
+      'This can also happen due to a circular dependency, so try moving the createContext() call to a separate file.';
+  } else if (typeof contextType !== 'object') {
+    addendum = ` However, it is set to a ${typeof contextType}.`;
+  } else if (contextType.$$typeof === REACT_CONSUMER_TYPE) {
+    addendum = ' Did you accidentally pass the Context.Consumer instead?';
+  } else {
+    addendum = ` However, it is set to an object with keys {${Object.keys(contextType).join(', ')}}.`;
+  }
+  console.error(
+    '%s defines an invalid contextType. contextType should point to the Context object returned by React.createContext().%s',
+    nameOf(ctor),
+    addendum,
+  );
+}
+
+// Name of the legacy lifecycle the instance defines: the unprefixed one unless it is marked
+// as a suppressed polyfill, else the UNSAFE_ one, else null.
+function legacyLifecycleName(instance, name) {
+  const method = instance[name];
+  if (isFn(method) && method.__suppressDeprecationWarning !== true) {
+    return name;
+  }
+  return isFn(instance['UNSAFE_' + name]) ? 'UNSAFE_' + name : null;
+}
+
+function warnAboutNewInstance(ctor, instance, state) {
+  const hasDerivedState = isFn(ctor.getDerivedStateFromProps);
+  const componentName = nameOf(ctor);
+  if (
+    hasDerivedState &&
+    state === null &&
+    firstTime(warnedUninitializedState, componentName)
+  ) {
+    console.error(
+      '`%s` uses `getDerivedStateFromProps` but its initial state is %s. This is not recommended. ' +
+        'Instead, define the initial state by assigning an object to `this.state` in the constructor of `%s`. ' +
+        'This ensures that `getDerivedStateFromProps` arguments have a consistent shape.',
+      componentName,
+      instance.state === null ? 'null' : 'undefined',
+      componentName,
+    );
+  }
+
+  if (!hasDerivedState && !isFn(instance.getSnapshotBeforeUpdate)) {
+    return;
+  }
+  const found = [
+    legacyLifecycleName(instance, 'componentWillMount'),
+    legacyLifecycleName(instance, 'componentWillReceiveProps'),
+    legacyLifecycleName(instance, 'componentWillUpdate'),
+  ].map(name => (name === null ? '' : `\n  ${name}`));
+  if (
+    found.join('') !== '' &&
+    firstTime(warnedLegacyLifecycles, componentName)
+  ) {
+    console.error(
+      'Unsafe legacy lifecycles will not be called for components using new component APIs.\n\n' +
+        '%s uses %s but also contains the following legacy lifecycles:%s%s%s\n\n' +
+        'The above lifecycles should be removed. Learn more about this warning here:\n' +
+        'https://react.dev/link/unsafe-component-lifecycles',
+      componentName,
+      hasDerivedState ? 'getDerivedStateFromProps()' : 'getSnapshotBeforeUpdate()',
+      ...found,
+    );
+  }
+}
+
+function constructClassInstance(workInProgress, ctor, props) {
   let isLegacyContextConsumer = false;
   let unmaskedContext = emptyContextObject;
   let context = emptyContextObject;
   const contextType = ctor.contextType;
 
-  if (__DEV__) {
-    if ('contextType' in ctor) {
-      const isValid =
-        // Allow null for conditional declaration
-        contextType === null ||
-        (contextType !== undefined &&
-          contextType.$$typeof === REACT_CONTEXT_TYPE);
-
-      if (!isValid && !didWarnAboutInvalidateContextType.has(ctor)) {
-        didWarnAboutInvalidateContextType.add(ctor);
-
-        let addendum = '';
-        if (contextType === undefined) {
-          addendum =
-            ' However, it is set to undefined. ' +
-            'This can be caused by a typo or by mixing up named and default imports. ' +
-            'This can also happen due to a circular dependency, so ' +
-            'try moving the createContext() call to a separate file.';
-        } else if (typeof contextType !== 'object') {
-          addendum = ' However, it is set to a ' + typeof contextType + '.';
-        } else if (contextType.$$typeof === REACT_CONSUMER_TYPE) {
-          addendum = ' Did you accidentally pass the Context.Consumer instead?';
-        } else {
-          addendum =
-            ' However, it is set to an object with keys {' +
-            Object.keys(contextType).join(', ') +
-            '}.';
-        }
-        console.error(
-          '%s defines an invalid contextType. ' +
-            'contextType should point to the Context object returned by React.createContext().%s',
-          getComponentNameFromType(ctor) || 'Component',
-          addendum,
-        );
-      }
-    }
+  if (__DEV__ && 'contextType' in ctor) {
+    warnAboutInvalidContextType(ctor);
   }
 
   if (typeof contextType === 'object' && contextType !== null) {
-    context = readContext(contextType as any);
+    context = readContext(contextType);
   } else if (!disableLegacyContext) {
     unmaskedContext = getUnmaskedContext(workInProgress, ctor, true);
-    const contextTypes = ctor.contextTypes;
-    isLegacyContextConsumer =
-      contextTypes !== null && contextTypes !== undefined;
-    context = isLegacyContextConsumer
-      ? getMaskedContext(workInProgress, unmaskedContext)
-      : emptyContextObject;
-  }
-
-  let instance = new ctor(props, context);
-  // Instantiate twice to help detect side-effects.
-  if (__DEV__) {
-    if (workInProgress.mode & StrictLegacyMode) {
-      setIsStrictModeForDevtools(true);
-      try {
-        instance = new ctor(props, context);
-      } finally {
-        setIsStrictModeForDevtools(false);
-      }
+    isLegacyContextConsumer = ctor.contextTypes != null;
+    if (isLegacyContextConsumer) {
+      context = getMaskedContext(workInProgress, unmaskedContext);
     }
   }
 
+  const construct = () => new ctor(props, context);
+  const instance = doubleInvokeInStrictMode(workInProgress, construct(), construct);
+
   const state = (workInProgress.memoizedState =
-    instance.state !== null && instance.state !== undefined
-      ? instance.state
-      : null);
+    instance.state == null ? null : instance.state);
   instance.updater = classComponentUpdater;
   workInProgress.stateNode = instance;
-  // The instance needs access to the fiber so that it can schedule updates
   setInstance(instance, workInProgress);
   if (__DEV__) {
     instance._reactInternalInstance = fakeInternalInstance;
+    warnAboutNewInstance(ctor, instance, state);
   }
 
-  if (__DEV__) {
-    if (typeof ctor.getDerivedStateFromProps === 'function' && state === null) {
-      const componentName = getComponentNameFromType(ctor) || 'Component';
-      if (!didWarnAboutUninitializedState.has(componentName)) {
-        didWarnAboutUninitializedState.add(componentName);
-        console.error(
-          '`%s` uses `getDerivedStateFromProps` but its initial state is ' +
-            '%s. This is not recommended. Instead, define the initial state by ' +
-            'assigning an object to `this.state` in the constructor of `%s`. ' +
-            'This ensures that `getDerivedStateFromProps` arguments have a consistent shape.',
-          componentName,
-          instance.state === null ? 'null' : 'undefined',
-          componentName,
-        );
-      }
-    }
-
-    // If new component APIs are defined, "unsafe" lifecycles won't be called.
-    // Warn about these lifecycles if they are present.
-    // Don't warn about react-lifecycles-compat polyfilled methods though.
-    if (
-      typeof ctor.getDerivedStateFromProps === 'function' ||
-      typeof instance.getSnapshotBeforeUpdate === 'function'
-    ) {
-      let foundWillMountName = null;
-      let foundWillReceivePropsName = null;
-      let foundWillUpdateName = null;
-      if (
-        typeof instance.componentWillMount === 'function' &&
-        instance.componentWillMount.__suppressDeprecationWarning !== true
-      ) {
-        foundWillMountName = 'componentWillMount';
-      } else if (typeof instance.UNSAFE_componentWillMount === 'function') {
-        foundWillMountName = 'UNSAFE_componentWillMount';
-      }
-      if (
-        typeof instance.componentWillReceiveProps === 'function' &&
-        instance.componentWillReceiveProps.__suppressDeprecationWarning !== true
-      ) {
-        foundWillReceivePropsName = 'componentWillReceiveProps';
-      } else if (
-        typeof instance.UNSAFE_componentWillReceiveProps === 'function'
-      ) {
-        foundWillReceivePropsName = 'UNSAFE_componentWillReceiveProps';
-      }
-      if (
-        typeof instance.componentWillUpdate === 'function' &&
-        instance.componentWillUpdate.__suppressDeprecationWarning !== true
-      ) {
-        foundWillUpdateName = 'componentWillUpdate';
-      } else if (typeof instance.UNSAFE_componentWillUpdate === 'function') {
-        foundWillUpdateName = 'UNSAFE_componentWillUpdate';
-      }
-      if (
-        foundWillMountName !== null ||
-        foundWillReceivePropsName !== null ||
-        foundWillUpdateName !== null
-      ) {
-        const componentName = getComponentNameFromType(ctor) || 'Component';
-        const newApiName =
-          typeof ctor.getDerivedStateFromProps === 'function'
-            ? 'getDerivedStateFromProps()'
-            : 'getSnapshotBeforeUpdate()';
-        if (!didWarnAboutLegacyLifecyclesAndDerivedState.has(componentName)) {
-          didWarnAboutLegacyLifecyclesAndDerivedState.add(componentName);
-          console.error(
-            'Unsafe legacy lifecycles will not be called for components using new component APIs.\n\n' +
-              '%s uses %s but also contains the following legacy lifecycles:%s%s%s\n\n' +
-              'The above lifecycles should be removed. Learn more about this warning here:\n' +
-              'https://react.dev/link/unsafe-component-lifecycles',
-            componentName,
-            newApiName,
-            foundWillMountName !== null ? `\n  ${foundWillMountName}` : '',
-            foundWillReceivePropsName !== null
-              ? `\n  ${foundWillReceivePropsName}`
-              : '',
-            foundWillUpdateName !== null ? `\n  ${foundWillUpdateName}` : '',
-          );
-        }
-      }
-    }
-  }
-
-  // Cache unmasked context so we can avoid recreating masked context unless necessary.
-  // ReactFiberLegacyContext usually updates this cache but can't for newly-created instances.
   if (isLegacyContextConsumer) {
     cacheContext(workInProgress, unmaskedContext, context);
   }
-
   return instance;
 }
 
-function callComponentWillMount(workInProgress: Fiber, instance: any) {
+// Calls the legacy lifecycle under both of its names, in the order unprefixed, UNSAFE_.
+function callLegacyLifecycle(instance, name, ...args) {
+  if (isFn(instance[name])) {
+    instance[name](...args);
+  }
+  name = 'UNSAFE_' + name;
+  if (isFn(instance[name])) {
+    instance[name](...args);
+  }
+}
+
+const definesLegacy = (instance, name) =>
+  isFn(instance['UNSAFE_' + name]) || isFn(instance[name]);
+
+function callComponentWillMount(workInProgress, instance) {
   const oldState = instance.state;
-
-  if (typeof instance.componentWillMount === 'function') {
-    instance.componentWillMount();
-  }
-  if (typeof instance.UNSAFE_componentWillMount === 'function') {
-    instance.UNSAFE_componentWillMount();
-  }
-
+  callLegacyLifecycle(instance, 'componentWillMount');
   if (oldState !== instance.state) {
     if (__DEV__) {
       console.error(
-        '%s.componentWillMount(): Assigning directly to this.state is ' +
-          "deprecated (except inside a component's " +
-          'constructor). Use setState instead.',
+        "%s.componentWillMount(): Assigning directly to this.state is deprecated (except inside a component's constructor). Use setState instead.",
         getComponentNameFromFiber(workInProgress) || 'Component',
       );
     }
@@ -726,29 +532,25 @@ function callComponentWillMount(workInProgress: Fiber, instance: any) {
 }
 
 function callComponentWillReceiveProps(
-  workInProgress: Fiber,
-  instance: any,
-  newProps: any,
-  nextContext: any,
+  workInProgress,
+  instance,
+  newProps,
+  nextContext,
 ) {
   const oldState = instance.state;
-  if (typeof instance.componentWillReceiveProps === 'function') {
-    instance.componentWillReceiveProps(newProps, nextContext);
-  }
-  if (typeof instance.UNSAFE_componentWillReceiveProps === 'function') {
-    instance.UNSAFE_componentWillReceiveProps(newProps, nextContext);
-  }
-
+  callLegacyLifecycle(
+    instance,
+    'componentWillReceiveProps',
+    newProps,
+    nextContext,
+  );
   if (instance.state !== oldState) {
     if (__DEV__) {
       const componentName =
         getComponentNameFromFiber(workInProgress) || 'Component';
-      if (!didWarnAboutStateAssignmentForComponent.has(componentName)) {
-        didWarnAboutStateAssignmentForComponent.add(componentName);
+      if (firstTime(warnedStateAssignment, componentName)) {
         console.error(
-          '%s.componentWillReceiveProps(): Assigning directly to ' +
-            "this.state is deprecated (except inside a component's " +
-            'constructor). Use setState instead.',
+          "%s.componentWillReceiveProps(): Assigning directly to this.state is deprecated (except inside a component's constructor). Use setState instead.",
           componentName,
         );
       }
@@ -757,13 +559,30 @@ function callComponentWillReceiveProps(
   }
 }
 
-// Invokes the mount life-cycles on a previously never rendered instance.
-function mountClassInstance(
-  workInProgress: Fiber,
-  ctor: any,
-  newProps: any,
-  renderLanes: Lanes,
-): void {
+// The context an instance receives: its contextType's value, else the masked legacy context.
+function resolveInstanceContext(workInProgress, ctor) {
+  const contextType = ctor.contextType;
+  if (typeof contextType === 'object' && contextType !== null) {
+    return readContext(contextType);
+  }
+  return disableLegacyContext
+    ? emptyContextObject
+    : getMaskedContext(
+        workInProgress,
+        getUnmaskedContext(workInProgress, ctor, true),
+      );
+}
+
+function markDidMount(workInProgress, instance) {
+  if (isFn(instance.componentDidMount)) {
+    workInProgress.flags |= Update | LayoutStatic;
+  }
+  if (__DEV__ && (workInProgress.mode & StrictEffectsMode) !== NoMode) {
+    workInProgress.flags |= MountLayoutDev;
+  }
+}
+
+function mountClassInstance(workInProgress, ctor, newProps, renderLanes) {
   if (__DEV__) {
     checkClassInstance(workInProgress, ctor, newProps);
   }
@@ -774,38 +593,25 @@ function mountClassInstance(
   instance.refs = {};
 
   initializeUpdateQueue(workInProgress);
-
-  const contextType = ctor.contextType;
-  if (typeof contextType === 'object' && contextType !== null) {
-    instance.context = readContext(contextType);
-  } else if (disableLegacyContext) {
-    instance.context = emptyContextObject;
-  } else {
-    const unmaskedContext = getUnmaskedContext(workInProgress, ctor, true);
-    instance.context = getMaskedContext(workInProgress, unmaskedContext);
-  }
+  instance.context = resolveInstanceContext(workInProgress, ctor);
 
   if (__DEV__) {
     if (instance.state === newProps) {
-      const componentName = getComponentNameFromType(ctor) || 'Component';
-      if (!didWarnAboutDirectlyAssigningPropsToState.has(componentName)) {
-        didWarnAboutDirectlyAssigningPropsToState.add(componentName);
+      const componentName = nameOf(ctor);
+      if (firstTime(warnedPropsAsState, componentName)) {
         console.error(
-          '%s: It is not recommended to assign props directly to state ' +
-            "because updates to props won't be reflected in state. " +
+          "%s: It is not recommended to assign props directly to state because updates to props won't be reflected in state. " +
             'In most cases, it is better to use props directly.',
           componentName,
         );
       }
     }
-
     if (workInProgress.mode & StrictLegacyMode) {
       ReactStrictModeWarnings.recordLegacyContextWarning(
         workInProgress,
         instance,
       );
     }
-
     ReactStrictModeWarnings.recordUnsafeLifecycleWarnings(
       workInProgress,
       instance,
@@ -815,7 +621,7 @@ function mountClassInstance(
   instance.state = workInProgress.memoizedState;
 
   const getDerivedStateFromProps = ctor.getDerivedStateFromProps;
-  if (typeof getDerivedStateFromProps === 'function') {
+  if (isFn(getDerivedStateFromProps)) {
     applyDerivedStateFromProps(
       workInProgress,
       ctor,
@@ -823,282 +629,102 @@ function mountClassInstance(
       newProps,
     );
     instance.state = workInProgress.memoizedState;
-  }
-
-  // In order to support react-lifecycles-compat polyfilled components,
-  // Unsafe lifecycles should not be invoked for components using the new APIs.
-  if (
-    typeof ctor.getDerivedStateFromProps !== 'function' &&
-    typeof instance.getSnapshotBeforeUpdate !== 'function' &&
-    (typeof instance.UNSAFE_componentWillMount === 'function' ||
-      typeof instance.componentWillMount === 'function')
+  } else if (
+    !isFn(instance.getSnapshotBeforeUpdate) &&
+    definesLegacy(instance, 'componentWillMount')
   ) {
+    // componentWillMount may call setState: fold those updates in before rendering.
     callComponentWillMount(workInProgress, instance);
-    // If we had additional state updates during this life-cycle, let's
-    // process them now.
     processUpdateQueue(workInProgress, newProps, instance, renderLanes);
     suspendIfUpdateReadFromEntangledAsyncAction();
     instance.state = workInProgress.memoizedState;
   }
 
-  if (typeof instance.componentDidMount === 'function') {
-    workInProgress.flags |= Update | LayoutStatic;
-  }
-  if (__DEV__ && (workInProgress.mode & StrictEffectsMode) !== NoMode) {
-    workInProgress.flags |= MountLayoutDev;
-  }
+  markDidMount(workInProgress, instance);
 }
 
-function resumeMountClassInstance(
-  workInProgress: Fiber,
-  ctor: any,
-  newProps: any,
-  renderLanes: Lanes,
-): boolean {
+// Shared by a resumed mount (current === null) and an update. Returns whether to re-render.
+function reconcileClassInstance(
+  current,
+  workInProgress,
+  ctor,
+  newProps,
+  renderLanes,
+) {
   const instance = workInProgress.stateNode;
+  const isUpdate = current !== null;
+  if (isUpdate) {
+    cloneUpdateQueue(current, workInProgress);
+  }
 
   const unresolvedOldProps = workInProgress.memoizedProps;
   const oldProps = resolveClassComponentProps(ctor, unresolvedOldProps);
   instance.props = oldProps;
+  const propsChanged = workInProgress.pendingProps !== unresolvedOldProps;
 
   const oldContext = instance.context;
-  const contextType = ctor.contextType;
-  let nextContext = emptyContextObject;
-  if (typeof contextType === 'object' && contextType !== null) {
-    nextContext = readContext(contextType);
-  } else if (!disableLegacyContext) {
-    const nextLegacyUnmaskedContext = getUnmaskedContext(
-      workInProgress,
-      ctor,
-      true,
-    );
-    nextContext = getMaskedContext(workInProgress, nextLegacyUnmaskedContext);
-  }
+  const nextContext = resolveInstanceContext(workInProgress, ctor);
 
   const getDerivedStateFromProps = ctor.getDerivedStateFromProps;
   const hasNewLifecycles =
-    typeof getDerivedStateFromProps === 'function' ||
-    typeof instance.getSnapshotBeforeUpdate === 'function';
+    isFn(getDerivedStateFromProps) || isFn(instance.getSnapshotBeforeUpdate);
 
-  // When comparing whether props changed, we should compare using the
-  // unresolved props object that is stored on the fiber, rather than the
-  // one that gets assigned to the instance, because that object may have been
-  // cloned to resolve default props and/or remove `ref`.
-  const unresolvedNewProps = workInProgress.pendingProps;
-  const didReceiveNewProps = unresolvedNewProps !== unresolvedOldProps;
-
-  // Note: During these life-cycles, instance.props/instance.state are what
-  // ever the previously attempted to render - not the "current". However,
-  // during componentDidUpdate we pass the "current" props.
-
-  // In order to support react-lifecycles-compat polyfilled components,
-  // Unsafe lifecycles should not be invoked for components using the new APIs.
+  // The legacy lifecycles run only for components without the new ones. Props are compared
+  // unresolved, so that default props alone do not count as a change.
   if (
     !hasNewLifecycles &&
-    (typeof instance.UNSAFE_componentWillReceiveProps === 'function' ||
-      typeof instance.componentWillReceiveProps === 'function')
+    definesLegacy(instance, 'componentWillReceiveProps') &&
+    (propsChanged || oldContext !== nextContext)
   ) {
-    if (didReceiveNewProps || oldContext !== nextContext) {
-      callComponentWillReceiveProps(
-        workInProgress,
-        instance,
-        newProps,
-        nextContext,
-      );
-    }
+    callComponentWillReceiveProps(workInProgress, instance, newProps, nextContext);
   }
 
   resetHasForceUpdateBeforeProcessing();
 
   const oldState = workInProgress.memoizedState;
-  let newState = (instance.state = oldState);
+  instance.state = oldState;
   processUpdateQueue(workInProgress, newProps, instance, renderLanes);
   suspendIfUpdateReadFromEntangledAsyncAction();
-  newState = workInProgress.memoizedState;
-  if (
-    !didReceiveNewProps &&
-    oldState === newState &&
-    !hasContextChanged() &&
-    !checkHasForceUpdateAfterProcessing()
-  ) {
-    // If an update was already in progress, we should schedule an Update
-    // effect even though we're bailing out, so that cWU/cDU are called.
-    if (typeof instance.componentDidMount === 'function') {
-      workInProgress.flags |= Update | LayoutStatic;
+  let newState = workInProgress.memoizedState;
+
+  const contextDependencyChanged = () =>
+    isUpdate &&
+    current.dependencies !== null &&
+    checkIfContextChanged(current.dependencies);
+
+  // On an update that does not re-render, the commit effects are still needed when this
+  // work-in-progress was rebased from different props or state than the committed ones.
+  const markEffects = rerender => {
+    if (!isUpdate) {
+      markDidMount(workInProgress, instance);
+      return;
     }
-    if (__DEV__ && (workInProgress.mode & StrictEffectsMode) !== NoMode) {
-      workInProgress.flags |= MountLayoutDev;
-    }
-    return false;
-  }
-
-  if (typeof getDerivedStateFromProps === 'function') {
-    applyDerivedStateFromProps(
-      workInProgress,
-      ctor,
-      getDerivedStateFromProps,
-      newProps,
-    );
-    newState = workInProgress.memoizedState;
-  }
-
-  const shouldUpdate =
-    checkHasForceUpdateAfterProcessing() ||
-    checkShouldComponentUpdate(
-      workInProgress,
-      ctor,
-      oldProps,
-      newProps,
-      oldState,
-      newState,
-      nextContext,
-    );
-
-  if (shouldUpdate) {
-    // In order to support react-lifecycles-compat polyfilled components,
-    // Unsafe lifecycles should not be invoked for components using the new APIs.
     if (
-      !hasNewLifecycles &&
-      (typeof instance.UNSAFE_componentWillMount === 'function' ||
-        typeof instance.componentWillMount === 'function')
+      rerender ||
+      unresolvedOldProps !== current.memoizedProps ||
+      oldState !== current.memoizedState
     ) {
-      if (typeof instance.componentWillMount === 'function') {
-        instance.componentWillMount();
-      }
-      if (typeof instance.UNSAFE_componentWillMount === 'function') {
-        instance.UNSAFE_componentWillMount();
-      }
-    }
-    if (typeof instance.componentDidMount === 'function') {
-      workInProgress.flags |= Update | LayoutStatic;
-    }
-    if (__DEV__ && (workInProgress.mode & StrictEffectsMode) !== NoMode) {
-      workInProgress.flags |= MountLayoutDev;
-    }
-  } else {
-    // If an update was already in progress, we should schedule an Update
-    // effect even though we're bailing out, so that cWU/cDU are called.
-    if (typeof instance.componentDidMount === 'function') {
-      workInProgress.flags |= Update | LayoutStatic;
-    }
-    if (__DEV__ && (workInProgress.mode & StrictEffectsMode) !== NoMode) {
-      workInProgress.flags |= MountLayoutDev;
-    }
-
-    // If shouldComponentUpdate returned false, we should still update the
-    // memoized state to indicate that this work can be reused.
-    workInProgress.memoizedProps = newProps;
-    workInProgress.memoizedState = newState;
-  }
-
-  // Update the existing instance's state, props, and context pointers even
-  // if shouldComponentUpdate returns false.
-  instance.props = newProps;
-  instance.state = newState;
-  instance.context = nextContext;
-
-  return shouldUpdate;
-}
-
-// Invokes the update life-cycles and returns false if it shouldn't rerender.
-function updateClassInstance(
-  current: Fiber,
-  workInProgress: Fiber,
-  ctor: any,
-  newProps: any,
-  renderLanes: Lanes,
-): boolean {
-  const instance = workInProgress.stateNode;
-
-  cloneUpdateQueue(current, workInProgress);
-
-  const unresolvedOldProps = workInProgress.memoizedProps;
-  const oldProps = resolveClassComponentProps(ctor, unresolvedOldProps);
-  instance.props = oldProps;
-  const unresolvedNewProps = workInProgress.pendingProps;
-
-  const oldContext = instance.context;
-  const contextType = ctor.contextType;
-  let nextContext = emptyContextObject;
-  if (typeof contextType === 'object' && contextType !== null) {
-    nextContext = readContext(contextType);
-  } else if (!disableLegacyContext) {
-    const nextUnmaskedContext = getUnmaskedContext(workInProgress, ctor, true);
-    nextContext = getMaskedContext(workInProgress, nextUnmaskedContext);
-  }
-
-  const getDerivedStateFromProps = ctor.getDerivedStateFromProps;
-  const hasNewLifecycles =
-    typeof getDerivedStateFromProps === 'function' ||
-    typeof instance.getSnapshotBeforeUpdate === 'function';
-
-  // Note: During these life-cycles, instance.props/instance.state are what
-  // ever the previously attempted to render - not the "current". However,
-  // during componentDidUpdate we pass the "current" props.
-
-  // In order to support react-lifecycles-compat polyfilled components,
-  // Unsafe lifecycles should not be invoked for components using the new APIs.
-  if (
-    !hasNewLifecycles &&
-    (typeof instance.UNSAFE_componentWillReceiveProps === 'function' ||
-      typeof instance.componentWillReceiveProps === 'function')
-  ) {
-    if (
-      unresolvedOldProps !== unresolvedNewProps ||
-      oldContext !== nextContext
-    ) {
-      callComponentWillReceiveProps(
-        workInProgress,
-        instance,
-        newProps,
-        nextContext,
-      );
-    }
-  }
-
-  resetHasForceUpdateBeforeProcessing();
-
-  const oldState = workInProgress.memoizedState;
-  let newState = (instance.state = oldState);
-  processUpdateQueue(workInProgress, newProps, instance, renderLanes);
-  suspendIfUpdateReadFromEntangledAsyncAction();
-  newState = workInProgress.memoizedState;
-
-  if (
-    unresolvedOldProps === unresolvedNewProps &&
-    oldState === newState &&
-    !hasContextChanged() &&
-    !checkHasForceUpdateAfterProcessing() &&
-    !(
-      // prettier-ignore
-      // $FlowFixMe[invalid-compare]
-      (current !== null &&
-        current.dependencies !== null &&
-        checkIfContextChanged(current.dependencies))
-    )
-  ) {
-    // If an update was already in progress, we should schedule an Update
-    // effect even though we're bailing out, so that cWU/cDU are called.
-    if (typeof instance.componentDidUpdate === 'function') {
-      if (
-        unresolvedOldProps !== current.memoizedProps ||
-        oldState !== current.memoizedState
-      ) {
+      if (isFn(instance.componentDidUpdate)) {
         workInProgress.flags |= Update;
       }
-    }
-    if (typeof instance.getSnapshotBeforeUpdate === 'function') {
-      if (
-        unresolvedOldProps !== current.memoizedProps ||
-        oldState !== current.memoizedState
-      ) {
+      if (isFn(instance.getSnapshotBeforeUpdate)) {
         workInProgress.flags |= Snapshot;
       }
     }
+  };
+
+  if (
+    !propsChanged &&
+    oldState === newState &&
+    !hasContextChanged() &&
+    !checkHasForceUpdateAfterProcessing() &&
+    !contextDependencyChanged()
+  ) {
+    markEffects(false);
     return false;
   }
 
-  if (typeof getDerivedStateFromProps === 'function') {
+  if (isFn(getDerivedStateFromProps)) {
     applyDerivedStateFromProps(
       workInProgress,
       ctor,
@@ -1119,64 +745,25 @@ function updateClassInstance(
       newState,
       nextContext,
     ) ||
-    // TODO: In some cases, we'll end up checking if context has changed twice,
-    // both before and after `shouldComponentUpdate` has been called. Not ideal,
-    // but I'm loath to refactor this function. This only happens for memoized
-    // components so it's not that common.
-    // $FlowFixMe[invalid-compare]
-    (current !== null &&
-      current.dependencies !== null &&
-      checkIfContextChanged(current.dependencies));
+    contextDependencyChanged();
 
   if (shouldUpdate) {
-    // In order to support react-lifecycles-compat polyfilled components,
-    // Unsafe lifecycles should not be invoked for components using the new APIs.
-    if (
-      !hasNewLifecycles &&
-      (typeof instance.UNSAFE_componentWillUpdate === 'function' ||
-        typeof instance.componentWillUpdate === 'function')
-    ) {
-      if (typeof instance.componentWillUpdate === 'function') {
-        instance.componentWillUpdate(newProps, newState, nextContext);
+    const legacyName = isUpdate ? 'componentWillUpdate' : 'componentWillMount';
+    if (!hasNewLifecycles && definesLegacy(instance, legacyName)) {
+      if (isUpdate) {
+        callLegacyLifecycle(instance, legacyName, newProps, newState, nextContext);
+      } else {
+        callLegacyLifecycle(instance, legacyName);
       }
-      if (typeof instance.UNSAFE_componentWillUpdate === 'function') {
-        instance.UNSAFE_componentWillUpdate(newProps, newState, nextContext);
-      }
-    }
-    if (typeof instance.componentDidUpdate === 'function') {
-      workInProgress.flags |= Update;
-    }
-    if (typeof instance.getSnapshotBeforeUpdate === 'function') {
-      workInProgress.flags |= Snapshot;
     }
   } else {
-    // If an update was already in progress, we should schedule an Update
-    // effect even though we're bailing out, so that cWU/cDU are called.
-    if (typeof instance.componentDidUpdate === 'function') {
-      if (
-        unresolvedOldProps !== current.memoizedProps ||
-        oldState !== current.memoizedState
-      ) {
-        workInProgress.flags |= Update;
-      }
-    }
-    if (typeof instance.getSnapshotBeforeUpdate === 'function') {
-      if (
-        unresolvedOldProps !== current.memoizedProps ||
-        oldState !== current.memoizedState
-      ) {
-        workInProgress.flags |= Snapshot;
-      }
-    }
-
-    // If shouldComponentUpdate returned false, we should still update the
-    // memoized props/state to indicate that this work can be reused.
+    // Render is skipped, so the inputs are memoized here instead.
     workInProgress.memoizedProps = newProps;
     workInProgress.memoizedState = newState;
   }
+  markEffects(shouldUpdate);
 
-  // Update the existing instance's state, props, and context pointers even
-  // if shouldComponentUpdate returns false.
+  // The instance is updated even when shouldComponentUpdate returned false.
   instance.props = newProps;
   instance.state = newState;
   instance.context = nextContext;
@@ -1184,15 +771,31 @@ function updateClassInstance(
   return shouldUpdate;
 }
 
-export function resolveClassComponentProps(
-  Component: any,
-  baseProps: Object,
-): Object {
-  let newProps = baseProps;
+function resumeMountClassInstance(workInProgress, ctor, newProps, renderLanes) {
+  return reconcileClassInstance(null, workInProgress, ctor, newProps, renderLanes);
+}
 
-  // Remove ref from the props object, if it exists.
+function updateClassInstance(
+  current,
+  workInProgress,
+  ctor,
+  newProps,
+  renderLanes,
+) {
+  return reconcileClassInstance(
+    current,
+    workInProgress,
+    ctor,
+    newProps,
+    renderLanes,
+  );
+}
+
+// Props as a class instance sees them: without `ref`, with defaultProps filled in.
+export function resolveClassComponentProps(Component, baseProps) {
+  let newProps = baseProps;
   if ('ref' in baseProps) {
-    newProps = {} as any;
+    newProps = {};
     for (const propName in baseProps) {
       if (propName !== 'ref') {
         newProps[propName] = baseProps[propName];
@@ -1200,22 +803,17 @@ export function resolveClassComponentProps(
     }
   }
 
-  // Resolve default props.
   const defaultProps = Component.defaultProps;
   if (defaultProps) {
-    // We may have already copied the props object above to remove ref. If so,
-    // we can modify that. Otherwise, copy the props object with Object.assign.
     if (newProps === baseProps) {
       newProps = assign({}, newProps);
     }
-    // Taken from old JSX runtime, where this used to live.
     for (const propName in defaultProps) {
       if (newProps[propName] === undefined) {
         newProps[propName] = defaultProps[propName];
       }
     }
   }
-
   return newProps;
 }
 

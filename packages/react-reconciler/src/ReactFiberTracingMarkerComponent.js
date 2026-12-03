@@ -22,6 +22,13 @@ import {getWorkInProgressTransitions} from './ReactFiberWorkLoop';
 
 export type SuspenseInfo = {name: string | null};
 
+export type PendingBoundaries = Map<OffscreenInstance, SuspenseInfo>;
+
+export type TransitionAbort = {
+  reason: 'error' | 'unknown' | 'marker' | 'suspense',
+  name?: string | null,
+};
+
 export type PendingTransitionCallbacks = {
   transitionStart: Array<Transition> | null,
   transitionProgress: Map<Transition, PendingBoundaries> | null,
@@ -37,7 +44,10 @@ export type PendingTransitionCallbacks = {
   markerComplete: Map<string, Set<Transition>> | null,
 };
 
-// TODO: Is there a way to not include the tag or name here?
+export const TransitionRoot = 0;
+export const TransitionTracingMarker = 1;
+export type TracingMarkerTag = 0 | 1;
+
 export type TracingMarkerInstance = {
   tag?: TracingMarkerTag,
   transitions: Set<Transition> | null,
@@ -46,205 +56,139 @@ export type TracingMarkerInstance = {
   name: string | null,
 };
 
-export type TransitionAbort = {
-  reason: 'error' | 'unknown' | 'marker' | 'suspense',
-  name?: string | null,
-};
-
-export const TransitionRoot = 0;
-export const TransitionTracingMarker = 1;
-export type TracingMarkerTag = 0 | 1;
-
-export type PendingBoundaries = Map<OffscreenInstance, SuspenseInfo>;
+// Transitions without a name are not reported.
+function forEachNamed(
+  transitions: Array<Transition> | Set<Transition>,
+  report: (name: string, transition: Transition) => void,
+): void {
+  transitions.forEach(transition => {
+    if (transition.name != null) {
+      report(transition.name, transition);
+    }
+  });
+}
 
 export function processTransitionCallbacks(
   pendingTransitions: PendingTransitionCallbacks,
   endTime: number,
   callbacks: TransitionTracingCallbacks,
 ): void {
-  if (enableTransitionTracing) {
-    // $FlowFixMe[invalid-compare]
-    if (pendingTransitions !== null) {
-      const transitionStart = pendingTransitions.transitionStart;
-      const onTransitionStart = callbacks.onTransitionStart;
-      if (transitionStart !== null && onTransitionStart != null) {
-        transitionStart.forEach(transition => {
-          if (transition.name != null) {
-            onTransitionStart(transition.name, transition.startTime);
-          }
-        });
-      }
+  if (!enableTransitionTracing || pendingTransitions === null) {
+    return;
+  }
+  const {
+    transitionStart,
+    markerProgress,
+    markerComplete,
+    markerIncomplete,
+    transitionProgress,
+    transitionComplete,
+  } = pendingTransitions;
+  const {
+    onTransitionStart,
+    onMarkerProgress,
+    onMarkerComplete,
+    onMarkerIncomplete,
+    onTransitionProgress,
+    onTransitionComplete,
+  } = callbacks;
 
-      const markerProgress = pendingTransitions.markerProgress;
-      const onMarkerProgress = callbacks.onMarkerProgress;
-      if (onMarkerProgress != null && markerProgress !== null) {
-        markerProgress.forEach((markerInstance, markerName) => {
-          // $FlowFixMe[invalid-compare]
-          if (markerInstance.transitions !== null) {
-            // TODO: Clone the suspense object so users can't modify it
-            const pending =
-              // $FlowFixMe[invalid-compare]
-              markerInstance.pendingBoundaries !== null
-                ? Array.from(markerInstance.pendingBoundaries.values())
-                : [];
-            markerInstance.transitions.forEach(transition => {
-              if (transition.name != null) {
-                onMarkerProgress(
-                  transition.name,
-                  markerName,
-                  transition.startTime,
-                  endTime,
-                  pending,
-                );
-              }
-            });
-          }
-        });
-      }
+  if (transitionStart !== null && onTransitionStart != null) {
+    forEachNamed(transitionStart, (name, transition) =>
+      onTransitionStart(name, transition.startTime),
+    );
+  }
 
-      const markerComplete = pendingTransitions.markerComplete;
-      const onMarkerComplete = callbacks.onMarkerComplete;
-      if (markerComplete !== null && onMarkerComplete != null) {
-        markerComplete.forEach((transitions, markerName) => {
-          transitions.forEach(transition => {
-            if (transition.name != null) {
-              onMarkerComplete(
-                transition.name,
-                markerName,
-                transition.startTime,
-                endTime,
-              );
-            }
-          });
-        });
+  if (markerProgress !== null && onMarkerProgress != null) {
+    markerProgress.forEach((marker, markerName) => {
+      if (marker.transitions !== null) {
+        const pending =
+          marker.pendingBoundaries !== null
+            ? Array.from(marker.pendingBoundaries.values())
+            : [];
+        forEachNamed(marker.transitions, (name, transition) =>
+          onMarkerProgress(
+            name,
+            markerName,
+            transition.startTime,
+            endTime,
+            pending,
+          ),
+        );
       }
+    });
+  }
 
-      const markerIncomplete = pendingTransitions.markerIncomplete;
-      const onMarkerIncomplete = callbacks.onMarkerIncomplete;
-      if (onMarkerIncomplete != null && markerIncomplete !== null) {
-        markerIncomplete.forEach(({transitions, aborts}, markerName) => {
-          transitions.forEach(transition => {
-            const filteredAborts = [];
-            aborts.forEach(abort => {
-              switch (abort.reason) {
-                case 'marker': {
-                  filteredAborts.push({
-                    type: 'marker',
-                    name: abort.name,
-                    endTime,
-                  });
-                  break;
-                }
-                case 'suspense': {
-                  filteredAborts.push({
-                    type: 'suspense',
-                    name: abort.name,
-                    endTime,
-                  });
-                  break;
-                }
-                default: {
-                  break;
-                }
-              }
-            });
+  if (markerComplete !== null && onMarkerComplete != null) {
+    markerComplete.forEach((transitions, markerName) =>
+      forEachNamed(transitions, (name, transition) =>
+        onMarkerComplete(name, markerName, transition.startTime, endTime),
+      ),
+    );
+  }
 
-            if (filteredAborts.length > 0) {
-              if (transition.name != null) {
-                onMarkerIncomplete(
-                  transition.name,
-                  markerName,
-                  transition.startTime,
-                  filteredAborts,
-                );
-              }
-            }
-          });
-        });
+  if (markerIncomplete !== null && onMarkerIncomplete != null) {
+    markerIncomplete.forEach(({transitions, aborts}, markerName) =>
+      forEachNamed(transitions, (name, transition) => {
+        // Only a deleted marker or Suspense boundary is reported as the cause.
+        const reported = aborts
+          .filter(
+            abort => abort.reason === 'marker' || abort.reason === 'suspense',
+          )
+          .map(abort => ({type: abort.reason, name: abort.name, endTime}));
+        if (reported.length > 0) {
+          onMarkerIncomplete(name, markerName, transition.startTime, reported);
+        }
+      }),
+    );
+  }
+
+  if (transitionProgress !== null && onTransitionProgress != null) {
+    transitionProgress.forEach((pending, transition) => {
+      if (transition.name != null) {
+        onTransitionProgress(
+          transition.name,
+          transition.startTime,
+          endTime,
+          Array.from(pending.values()),
+        );
       }
+    });
+  }
 
-      const transitionProgress = pendingTransitions.transitionProgress;
-      const onTransitionProgress = callbacks.onTransitionProgress;
-      if (onTransitionProgress != null && transitionProgress !== null) {
-        transitionProgress.forEach((pending, transition) => {
-          if (transition.name != null) {
-            onTransitionProgress(
-              transition.name,
-              transition.startTime,
-              endTime,
-              Array.from(pending.values()),
-            );
-          }
-        });
-      }
-
-      const transitionComplete = pendingTransitions.transitionComplete;
-      const onTransitionComplete = callbacks.onTransitionComplete;
-      if (transitionComplete !== null && onTransitionComplete != null) {
-        transitionComplete.forEach(transition => {
-          if (transition.name != null) {
-            onTransitionComplete(
-              transition.name,
-              transition.startTime,
-              endTime,
-            );
-          }
-        });
-      }
-    }
+  if (transitionComplete !== null && onTransitionComplete != null) {
+    forEachNamed(transitionComplete, (name, transition) =>
+      onTransitionComplete(name, transition.startTime, endTime),
+    );
   }
 }
 
-// For every tracing marker, store a pointer to it. We will later access it
-// to get the set of suspense boundaries that need to resolve before the
-// tracing marker can be logged as complete
-// This code lives separate from the ReactFiberTransition code because
-// we push and pop on the tracing marker, not the suspense boundary
+// The marker instances above the fiber that is rendering: a Suspense boundary
+// below them registers with each as pending. Pushed and popped at the markers.
 const markerInstanceStack: StackCursor<Array<TracingMarkerInstance> | null> =
   createCursor(null);
 
+// On the root every incomplete transition has a marker instance of its own, which
+// is complete once its pending boundaries are all resolved.
 export function pushRootMarkerInstance(workInProgress: Fiber): void {
   if (enableTransitionTracing) {
-    // On the root, every transition gets mapped to it's own map of
-    // suspense boundaries. The transition is marked as complete when
-    // the suspense boundaries map is empty. We do this because every
-    // transition completes at different times and depends on different
-    // suspense boundaries to complete. We store all the transitions
-    // along with its map of suspense boundaries in the root incomplete
-    // transitions map. Each entry in this map functions like a tracing
-    // marker does, so we can push it onto the marker instance stack
-    const transitions = getWorkInProgressTransitions();
     const root: FiberRoot = workInProgress.stateNode;
-
+    const incomplete = root.incompleteTransitions;
+    const transitions = getWorkInProgressTransitions();
     if (transitions !== null) {
       transitions.forEach(transition => {
-        if (!root.incompleteTransitions.has(transition)) {
-          const markerInstance: TracingMarkerInstance = {
+        if (!incomplete.has(transition)) {
+          incomplete.set(transition, {
             tag: TransitionRoot,
             transitions: new Set([transition]),
             pendingBoundaries: null,
             aborts: null,
             name: null,
-          };
-          root.incompleteTransitions.set(transition, markerInstance);
+          });
         }
       });
     }
-
-    const markerInstances = [];
-    // For ever transition on the suspense boundary, we push the transition
-    // along with its map of pending suspense boundaries onto the marker
-    // instance stack.
-    root.incompleteTransitions.forEach(markerInstance => {
-      markerInstances.push(markerInstance);
-    });
-    push(markerInstanceStack, markerInstances, workInProgress);
-  }
-}
-
-export function popRootMarkerInstance(workInProgress: Fiber) {
-  if (enableTransitionTracing) {
-    pop(markerInstanceStack, workInProgress);
+    push(markerInstanceStack, Array.from(incomplete.values()), workInProgress);
   }
 }
 
@@ -253,15 +197,12 @@ export function pushMarkerInstance(
   markerInstance: TracingMarkerInstance,
 ): void {
   if (enableTransitionTracing) {
-    if (markerInstanceStack.current === null) {
-      push(markerInstanceStack, [markerInstance], workInProgress);
-    } else {
-      push(
-        markerInstanceStack,
-        markerInstanceStack.current.concat(markerInstance),
-        workInProgress,
-      );
-    }
+    const outer = markerInstanceStack.current;
+    push(
+      markerInstanceStack,
+      outer === null ? [markerInstance] : outer.concat(markerInstance),
+      workInProgress,
+    );
   }
 }
 
@@ -271,9 +212,8 @@ export function popMarkerInstance(workInProgress: Fiber): void {
   }
 }
 
+export {popMarkerInstance as popRootMarkerInstance};
+
 export function getMarkerInstances(): Array<TracingMarkerInstance> | null {
-  if (enableTransitionTracing) {
-    return markerInstanceStack.current;
-  }
-  return null;
+  return enableTransitionTracing ? markerInstanceStack.current : null;
 }

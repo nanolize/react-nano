@@ -1,186 +1,100 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
 import {checkFormFieldValueStringCoercion} from 'shared/CheckStringCoercion';
 
-type ValueTracker = {
-  getValue(): string,
-  setValue(value: string): void,
-  stopTracking(): void,
-};
-interface ElementWithValueTracker extends HTMLInputElement {
-  _valueTracker?: ?ValueTracker;
-}
+// A tracked input keeps, in node._valueTracker, the last value (or checked state, as 'true' or
+// 'false') React knows of, so that a change event can be told from a repeated one.
 
-function isCheckable(elem: HTMLInputElement) {
-  const type = elem.type;
-  const nodeName = elem.nodeName;
+function isCheckable(node) {
+  const nodeName = node.nodeName;
   return (
     nodeName &&
     nodeName.toLowerCase() === 'input' &&
-    (type === 'checkbox' || type === 'radio')
+    (node.type === 'checkbox' || node.type === 'radio')
   );
 }
 
-function getTracker(node: ElementWithValueTracker) {
-  return node._valueTracker;
-}
-
-function detachTracker(node: ElementWithValueTracker) {
-  node._valueTracker = null;
-}
-
-function getValueFromNode(node: HTMLInputElement): string {
-  let value = '';
-  if (!node) {
-    return value;
+function stringify(value) {
+  if (__DEV__) {
+    checkFormFieldValueStringCoercion(value);
   }
-
-  if (isCheckable(node)) {
-    value = node.checked ? 'true' : 'false';
-  } else {
-    value = node.value;
-  }
-
-  return value;
+  return '' + value;
 }
 
-function trackValueOnNode(
-  node: any,
-  valueField: 'checked' | 'value',
-  currentValue: string,
-): ?ValueTracker {
-  const descriptor = Object.getOwnPropertyDescriptor(
-    node.constructor.prototype,
-    valueField,
-  );
-
-  // if someone has already defined a value or Safari, then bail
-  // and don't track value will cause over reporting of changes,
-  // but it's better then a hard failure
-  // (needed for certain tests that spyOn input values and Safari)
+// Shadows the prototype's accessor on the node to see assignments. Returns undefined when
+// that can't be done (the property is already an own one, or has no accessor pair).
+function trackValueOnNode(node, field, currentValue) {
+  const descriptor = Object.getOwnPropertyDescriptor(node.constructor.prototype, field);
   if (
-    node.hasOwnProperty(valueField) ||
-    typeof descriptor === 'undefined' ||
+    node.hasOwnProperty(field) ||
+    descriptor === undefined ||
     typeof descriptor.get !== 'function' ||
     typeof descriptor.set !== 'function'
   ) {
     return;
   }
-  const {get, set} = descriptor;
-  Object.defineProperty(node, valueField, {
+  Object.defineProperty(node, field, {
     configurable: true,
-    // $FlowFixMe[missing-this-annot]
-    get: function () {
-      return get.call(this);
+    get() {
+      return descriptor.get.call(this);
     },
-    // $FlowFixMe[missing-local-annot]
-    // $FlowFixMe[missing-this-annot]
-    set: function (value) {
-      if (__DEV__) {
-        checkFormFieldValueStringCoercion(value);
-      }
-      currentValue = '' + value;
-      set.call(this, value);
+    set(value) {
+      currentValue = stringify(value);
+      descriptor.set.call(this, value);
     },
   });
-  // We could've passed this the first time
-  // but it triggers a bug in IE11 and Edge 14/15.
-  // Calling defineProperty() again should be equivalent.
-  // https://github.com/react/react/issues/11768
-  Object.defineProperty(node, valueField, {
-    enumerable: descriptor.enumerable,
-  });
+  // Passing enumerable in the first call hits a bug in IE11 and Edge 14/15.
+  Object.defineProperty(node, field, {enumerable: descriptor.enumerable});
 
-  const tracker = {
-    getValue() {
-      return currentValue;
-    },
-    setValue(value: string) {
-      if (__DEV__) {
-        checkFormFieldValueStringCoercion(value);
-      }
-      currentValue = '' + value;
+  return {
+    getValue: () => currentValue,
+    setValue(value) {
+      currentValue = stringify(value);
     },
     stopTracking() {
-      detachTracker(node);
-      delete node[valueField];
+      node._valueTracker = null;
+      delete node[field];
     },
   };
-  return tracker;
 }
 
-export function track(node: ElementWithValueTracker) {
-  if (getTracker(node)) {
-    return;
+export function track(node) {
+  if (!node._valueTracker) {
+    const field = isCheckable(node) ? 'checked' : 'value';
+    node._valueTracker = trackValueOnNode(node, field, '' + node[field]);
   }
-
-  const valueField = isCheckable(node) ? 'checked' : 'value';
-  // This is read from the DOM so always safe to coerce. We really shouldn't
-  // be coercing to a string at all. It's just historical.
-  // eslint-disable-next-line react-internal/safe-string-coercion
-  const initialValue = '' + (node[valueField] as any);
-  node._valueTracker = trackValueOnNode(node, valueField, initialValue);
 }
 
-export function trackHydrated(
-  node: ElementWithValueTracker,
-  initialValue: string,
-  initialChecked: boolean,
-): boolean {
-  // For hydration, the initial value is not the current value but the value
-  // that we last observed which is what the initial server render was.
-  if (getTracker(node)) {
+// Starts tracking from what the server rendered and returns whether the node has changed since.
+export function trackHydrated(node, initialValue, initialChecked) {
+  if (node._valueTracker) {
     return false;
   }
-
-  let valueField: 'checked' | 'value';
-  let expectedValue;
-  if (isCheckable(node)) {
-    valueField = 'checked';
-    // eslint-disable-next-line react-internal/safe-string-coercion
-    expectedValue = '' + (initialChecked as any);
-  } else {
-    valueField = 'value';
-    expectedValue = initialValue;
-  }
-  const currentValue =
-    // eslint-disable-next-line react-internal/safe-string-coercion
-    '' + // $FlowFixMe[prop-missing]
-    (node[valueField] as any);
-  node._valueTracker = trackValueOnNode(node, valueField, expectedValue);
-  return currentValue !== expectedValue;
+  const checkable = isCheckable(node);
+  const field = checkable ? 'checked' : 'value';
+  const expected = checkable ? '' + initialChecked : initialValue;
+  const current = '' + node[field];
+  node._valueTracker = trackValueOnNode(node, field, expected);
+  return current !== expected;
 }
 
-export function updateValueIfChanged(node: ElementWithValueTracker): boolean {
+export function updateValueIfChanged(node) {
   if (!node) {
     return false;
   }
-
-  const tracker = getTracker(node);
-  // if there is no tracker at this point it's unlikely
-  // that trying again will succeed
+  const tracker = node._valueTracker;
+  // Without a tracker every event counts as a change.
   if (!tracker) {
     return true;
   }
-
-  const lastValue = tracker.getValue();
-  const nextValue = getValueFromNode(node);
-  if (nextValue !== lastValue) {
-    tracker.setValue(nextValue);
-    return true;
+  const value = isCheckable(node) ? (node.checked ? 'true' : 'false') : node.value;
+  if (value === tracker.getValue()) {
+    return false;
   }
-  return false;
+  tracker.setValue(value);
+  return true;
 }
 
-export function stopTracking(node: ElementWithValueTracker) {
-  const tracker = getTracker(node);
+export function stopTracking(node) {
+  const tracker = node._valueTracker;
   if (tracker) {
     tracker.stopTracking();
   }

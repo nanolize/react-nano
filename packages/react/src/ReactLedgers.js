@@ -1,25 +1,5 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
-import type {
-  Ledger,
-  LedgerKind,
-  LedgerTotals,
-  LedgerTotal,
-  LedgerDataObject,
-} from 'react-server/src/ReactFlightLedgers';
-
 import ReactSharedInternals from 'shared/ReactSharedInternals';
-import {
-  REACT_LEDGER_DATA_TYPE,
-  REACT_LEDGER_TOTAL_TYPE,
-} from 'shared/ReactSymbols';
+import {REACT_LEDGER_DATA_TYPE, REACT_LEDGER_TOTAL_TYPE} from 'shared/ReactSymbols';
 import {
   BIT_LEDGER,
   MASK_LEDGER,
@@ -28,45 +8,40 @@ import {
   SET_LEDGER,
 } from 'react-server/src/ReactFlightLedgers';
 
-function createLedger<E>(kind: LedgerKind): Ledger<E> {
-  const type = {
-    kind,
-  };
-  if (__DEV__) {
-    if (Object.freeze) {
-      Object.freeze(type);
-    }
+function createLedger(kind) {
+  const ledger = {kind};
+  if (__DEV__ && Object.freeze) {
+    Object.freeze(ledger);
   }
-  return type;
+  return ledger;
 }
 
-// Records whether any write occurred, so no entry value is needed.
-export function createBitLedger(): Ledger<void> {
+export function createBitLedger() {
   return createLedger(BIT_LEDGER);
 }
 
-export function createMaskLedger(): Ledger<number> {
+export function createMaskLedger() {
   return createLedger(MASK_LEDGER);
 }
 
-export function createMinLedger(): Ledger<number> {
+export function createMinLedger() {
   return createLedger(MIN_LEDGER);
 }
 
-export function createMaxLedger(): Ledger<number> {
+export function createMaxLedger() {
   return createLedger(MAX_LEDGER);
 }
 
-export function createSetLedger<K>(): Ledger<K> {
+export function createSetLedger() {
   return createLedger(SET_LEDGER);
 }
 
-function normalizeLedgerEntry(type: Ledger<empty>, entry: mixed): mixed {
-  switch (type.kind) {
+function normalizeLedgerEntry(ledger, entry) {
+  switch (ledger.kind) {
     case BIT_LEDGER:
       return true;
     case MASK_LEDGER:
-      return (entry as any) >>> 0;
+      return entry >>> 0;
     case MIN_LEDGER:
     case MAX_LEDGER:
       if (typeof entry === 'number' && isNaN(entry)) {
@@ -76,15 +51,9 @@ function normalizeLedgerEntry(type: Ledger<empty>, entry: mixed): mixed {
             'depend on the order of the writes.',
         );
       }
-      // Normalize -0 to 0.
-      return entry === 0 ? 0 : entry;
-    default: {
-      // Set entries need stable equality when work is serialized and reused.
-      // Object identity does not provide that, so only primitives are supported.
-      if (
-        (typeof entry === 'object' || typeof entry === 'function') &&
-        entry !== null
-      ) {
+      break;
+    default:
+      if ((typeof entry === 'object' || typeof entry === 'function') && entry !== null) {
         throw new Error(
           'Only a primitive can be added to a set ledger. A set ledger ' +
             'nets entries by value, but a Set can only compare this entry ' +
@@ -102,47 +71,35 @@ function normalizeLedgerEntry(type: Ledger<empty>, entry: mixed): mixed {
             'client.',
         );
       }
-      // Normalize -0 to 0.
-      return entry === 0 ? 0 : entry;
-    }
   }
+  // -0 becomes 0.
+  return entry === 0 ? 0 : entry;
 }
 
-export function addToLedger<E>(ledger: Ledger<E>, entry: E): void {
+export function addToLedger(ledger, entry) {
   const normalized = normalizeLedgerEntry(ledger, entry);
   const dispatcher = ReactSharedInternals.A;
-  if (dispatcher === null || dispatcher.addToLedger === undefined) {
-    // Other renderers don't collect ledger entries.
-    return;
+  // Only Flight collects ledger entries.
+  if (dispatcher !== null && dispatcher.addToLedger !== undefined) {
+    dispatcher.addToLedger(ledger, normalized);
   }
-  dispatcher.addToLedger(ledger, normalized);
 }
 
-export function captureLedgers<T, V: $ReadOnlyArray<Ledger<empty>>>(
-  input: T,
-  ledgers: V,
-): {+data: T, +ledgers: LedgerTotals<V>} {
-  const totals: Array<LedgerTotal> = [];
+function throwOnRead() {
+  // Awaiting a total during the render could make the render wait for its own completion.
+  throw new Error(
+    'A ledger total cannot be read in a Server Components environment. ' +
+      'Pass it to the client, where it resolves after the response has ' +
+      'finished streaming.',
+  );
+}
+
+// The capture takes effect where the returned data is rendered; until then it belongs to no
+// request.
+export function captureLedgers(input, ledgers) {
+  const totals = [];
   for (let i = 0; i < ledgers.length; i++) {
-    totals.push({
-      $$typeof: REACT_LEDGER_TOTAL_TYPE,
-      type: ledgers[i],
-      then() {
-        // Awaiting a total here could make the render depend on its own completion.
-        throw new Error(
-          'A ledger total cannot be read in a Server Components environment. ' +
-            'Pass it to the client, where it resolves after the response has ' +
-            'finished streaming.',
-        );
-      },
-    });
+    totals.push({$$typeof: REACT_LEDGER_TOTAL_TYPE, type: ledgers[i], then: throwOnRead});
   }
-  // The capture takes effect where this wrapper is rendered, not where it
-  // is created. Keep it independent of any request until then.
-  const data: LedgerDataObject<T> = {
-    $$typeof: REACT_LEDGER_DATA_TYPE,
-    totals,
-    input,
-  };
-  return {data: data as any, ledgers: totals as any};
+  return {data: {$$typeof: REACT_LEDGER_DATA_TYPE, totals, input}, ledgers: totals};
 }

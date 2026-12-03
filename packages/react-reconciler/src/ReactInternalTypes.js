@@ -43,7 +43,6 @@ import type {ComponentStackNode} from 'react-server/src/ReactFizzComponentStack'
 import type {ThenableState} from './ReactFiberThenable';
 import type {ScheduledGesture} from './ReactFiberGestureScheduler';
 
-// Unwind Circular: moved from ReactFiberHooks.old
 export type HookType =
   | 'useState'
   | 'useReducer'
@@ -76,7 +75,8 @@ export type ContextDependency<T> = {
 export type Dependencies = {
   lanes: Lanes,
   firstContext: ContextDependency<mixed> | null,
-  _debugThenableState?: null | ThenableState, // DEV-only
+  // DEV only.
+  _debugThenableState?: null | ThenableState,
   ...
 };
 
@@ -85,83 +85,43 @@ export type MemoCache = {
   index: number,
 };
 
-// A Fiber is work on a Component that needs to be done or was done. There can
-// be more than one per component.
+type Deps = Array<mixed> | void | null;
+type EffectCreate = () => (() => void) | void;
+
+// One unit of work on a component, done or still to do. A component has up to two: the
+// current one and its alternate, the work in progress.
 export type Fiber = {
-  // These first fields are conceptually members of an Instance. This used to
-  // be split into a separate type and intersected with the other Fiber fields,
-  // but until Flow fixes its intersection bugs, we've merged them into a
-  // single type.
-
-  // An Instance is shared between all versions of a component. We can easily
-  // break this out into a separate object to avoid copying so much to the
-  // alternate versions of the tree. We put this on a single object for now to
-  // minimize the number of objects created during the initial render.
-
-  // Tag identifying the type of fiber.
   tag: WorkTag,
-
-  // Unique identifier of this child.
   key: ReactKey,
-
-  // The value of element.type which is used to preserve the identity during
-  // reconciliation of this child.
+  // element.type, which keeps the identity of the child across reconciliations.
   elementType: any,
-
-  // The resolved function/class/ associated with this fiber.
+  // The function, class or host type that elementType resolved to.
   type: any,
-
-  // The local state associated with this fiber.
+  // The component's instance, shared by both fibers of the pair.
   stateNode: any,
 
-  // Conceptual aliases
-  // parent : Instance -> return The parent happens to be the same as the
-  // return fiber since we've merged the fiber and instance.
-
-  // Remaining fields belong to Fiber
-
-  // The Fiber to return to after finishing processing this one.
-  // This is effectively the parent, but there can be multiple parents (two)
-  // so this is only the parent of the thing we're currently processing.
-  // It is conceptually the same as the return address of a stack frame.
+  // The parent being processed, as the return address of a stack frame is.
   return: Fiber | null,
-
-  // Singly Linked List Tree Structure.
   child: Fiber | null,
   sibling: Fiber | null,
   index: number,
 
-  // The ref last used to attach this node.
-  // I'll avoid adding an owner field for prod and model that as functions.
   ref:
     | null
     | (((handle: mixed) => void) & {_stringRef: ?string, ...})
     | RefObject,
-
   refCleanup: null | (() => void),
 
-  // Input is the data coming into process this fiber. Arguments. Props.
-  pendingProps: any, // This type will be more specific once we overload the tag.
-  memoizedProps: any, // The props used to create the output.
-
-  // A queue of state updates and callbacks.
+  pendingProps: any,
+  // The props, and the state, that the current output was made from.
+  memoizedProps: any,
   updateQueue: mixed,
-
-  // The state used to create the output
   memoizedState: any,
-
-  // Dependencies (contexts, events) for this fiber, if it has any
   dependencies: Dependencies | null,
 
-  // Bitfield that describes properties about the fiber and its subtree. E.g.
-  // the ConcurrentMode flag indicates whether the subtree should be async-by-
-  // default. When a fiber is created, it inherits the mode of its
-  // parent. Additional flags can be set at creation time, but after that the
-  // value should remain unchanged throughout the fiber's lifetime, particularly
-  // before its child fibers are created.
+  // Inherited from the parent when the fiber is created, and fixed from then on.
   mode: TypeOfMode,
 
-  // Effect
   flags: Flags,
   subtreeFlags: Flags,
   deletions: Array<Fiber> | null,
@@ -169,77 +129,52 @@ export type Fiber = {
   lanes: Lanes,
   childLanes: Lanes,
 
-  // This is a pooled version of a Fiber. Every fiber that gets updated will
-  // eventually have a pair. There are cases when we can clean up pairs to save
-  // memory if we need to.
   alternate: Fiber | null,
 
-  // Time spent rendering this Fiber and its descendants for the current update.
-  // This tells us how well the tree makes use of sCU for memoization.
-  // It is reset to 0 each time we render and only updated when we don't bailout.
-  // This field is only set when the enableProfilerTimer flag is enabled.
+  // The four below are only set with enableProfilerTimer.
+  // Time spent rendering this fiber and its descendants for the current update: zero at
+  // the start of a render, and only added to when the fiber does not bail out.
   actualDuration?: number,
-
-  // If the Fiber is currently active in the "render" phase,
-  // This marks the time at which the work began.
-  // This field is only set when the enableProfilerTimer flag is enabled.
+  // When the render-phase work on this fiber began, while it is being worked on.
   actualStartTime?: number,
-
-  // Duration of the most recent render time for this Fiber.
-  // This value is not updated when we bailout for memoization purposes.
-  // This field is only set when the enableProfilerTimer flag is enabled.
+  // Duration of the most recent render of this fiber alone; kept through bailouts.
   selfBaseDuration?: number,
-
-  // Sum of base times for all descendants of this Fiber.
-  // This value bubbles up during the "complete" phase.
-  // This field is only set when the enableProfilerTimer flag is enabled.
+  // Sum of the base durations of all descendants, bubbled up in the complete phase.
   treeBaseDuration?: number,
 
-  // Conceptual aliases
-  // workInProgress : Fiber ->  alternate The alternate used for reuse happens
-  // to be the same as work in progress.
-  // __DEV__ only
-
+  // DEV only.
   _debugInfo?: ReactDebugInfo | null,
   _debugOwner?: ReactComponentInfo | Fiber | null,
   _debugStack?: Error | null,
   _debugTask?: ConsoleTask | null,
   _debugNeedsRemount?: boolean,
-
-  // Used to verify that the order of hooks does not change between renders.
+  // Checks that the order of hooks is the same in every render.
   _debugHookTypes?: Array<HookType> | null,
 };
 
-type BaseFiberRootProperties = {
-  // The type of root (legacy, batched, concurrent, etc.)
-  tag: RootTag,
+type ErrorInfo = {+componentStack?: ?string};
 
-  // Any additional information from the host associated with this root.
+type BaseFiberRootProperties = {
+  tag: RootTag,
   containerInfo: Container,
-  // Used only by persistent updates.
+  // Persistent updates only.
   pendingChildren: any,
-  // The currently active root fiber. This is the mutable root of the tree.
   current: Fiber,
 
   pingCache: WeakMap<Wakeable, Set<mixed>> | Map<Wakeable, Set<mixed>> | null,
 
-  // Timeout handle returned by setTimeout. Used to cancel a pending timeout, if
-  // it's superseded by a new one.
+  // A pending timeout of the host (scheduleTimeout), cancelled when a new one supersedes it.
   timeoutHandle: TimeoutHandle | NoTimeout,
-  // When a root has a pending commit scheduled, calling this function will
-  // cancel it.
-  // TODO: Can this be consolidated with timeoutHandle?
+  // Cancels a commit that is scheduled and waiting.
   cancelPendingCommit: null | (() => void),
-  // Top context object, used by renderSubtreeIntoContainer
+  // Top-level legacy context, used by renderSubtreeIntoContainer.
   context: Object | null,
   pendingContext: Object | null,
 
-  // Used to create a linked list that represent all the roots that have
-  // pending work scheduled on them.
+  // Links the roots with pending work.
   next: FiberRoot | null,
 
-  // Node returned by Scheduler.scheduleCallback. Represents the next rendering
-  // task that the root will work on.
+  // The Scheduler task that will next render this root, and the priority it has.
   callbackNode: any,
   callbackPriority: Lane,
   expirationTimes: LaneMap<number>,
@@ -250,7 +185,8 @@ type BaseFiberRootProperties = {
   pingedLanes: Lanes,
   warmLanes: Lanes,
   expiredLanes: Lanes,
-  indicatorLanes: Lanes, // enableDefaultTransitionIndicator only
+  // enableDefaultTransitionIndicator only.
+  indicatorLanes: Lanes,
   errorRecoveryDisabledLanes: Lanes,
   shellSuspendCounter: number,
 
@@ -260,17 +196,9 @@ type BaseFiberRootProperties = {
   pooledCache: Cache | null,
   pooledCacheLanes: Lanes,
 
-  // TODO: In Fizz, id generation is specific to each server config. Maybe we
-  // should do this in Fiber, too? Deferring this decision for now because
-  // there's no other place to store the prefix except for an internal field on
-  // the public createRoot object, which the fiber tree does not currently have
-  // a reference to.
   identifierPrefix: string,
 
-  onUncaughtError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
+  onUncaughtError: (error: mixed, errorInfo: ErrorInfo) => void,
   onCaughtError: (
     error: mixed,
     errorInfo: {
@@ -278,43 +206,48 @@ type BaseFiberRootProperties = {
       +errorBoundary?: ?component(...props: any),
     },
   ) => void,
-  onRecoverableError: (
-    error: mixed,
-    errorInfo: {+componentStack?: ?string},
-  ) => void,
+  onRecoverableError: (error: mixed, errorInfo: ErrorInfo) => void,
 
-  // enableDefaultTransitionIndicator only
+  // enableDefaultTransitionIndicator only.
   onDefaultTransitionIndicator: () => void | (() => void),
   pendingIndicator: null | (() => void),
 
   formState: ReactFormState<any, any> | null,
 
-  // enableViewTransition only
-  transitionTypes: null | TransitionTypes, // TODO: Make this a LaneMap.
-  // enableGestureTransition only
+  // enableViewTransition only.
+  transitionTypes: null | TransitionTypes,
+  // enableGestureTransition only.
   pendingGestures: null | ScheduledGesture,
   gestureClone: null | Instance,
 };
 
-// The following attributes are only used by DevTools and are only present in DEV builds.
-// They enable DevTools Profiler UI to show which Fiber(s) scheduled a given commit.
+// DEV builds only: lets the DevTools Profiler show which fibers scheduled a commit.
 type UpdaterTrackingOnlyFiberRootProperties = {
   memoizedUpdaters: Set<Fiber>,
   pendingUpdatersLaneMap: LaneMap<Set<Fiber>>,
 };
 
+type HydrationBoundaryCallback = (
+  hydrationBoundary: SuspenseInstance | ActivityInstance,
+) => void;
+
 export type SuspenseHydrationCallbacks = {
-  +onHydrated?: (
-    hydrationBoundary: SuspenseInstance | ActivityInstance,
-  ) => void,
-  +onDeleted?: (hydrationBoundary: SuspenseInstance | ActivityInstance) => void,
+  +onHydrated?: HydrationBoundaryCallback,
+  +onDeleted?: HydrationBoundaryCallback,
   ...
 };
 
-// The follow fields are only used by enableSuspenseCallback for hydration.
+// enableSuspenseCallback only.
 type SuspenseCallbackOnlyFiberRootProperties = {
   hydrationCallbacks: null | SuspenseHydrationCallbacks,
 };
+
+type PendingBoundaryNames = Array<{name: null | string}>;
+type TracedDeletions = Array<{
+  type: string,
+  name?: string | null,
+  endTime: number,
+}>;
 
 export type TransitionTracingCallbacks = {
   onTransitionStart?: (transitionName: string, startTime: number) => void,
@@ -322,16 +255,12 @@ export type TransitionTracingCallbacks = {
     transitionName: string,
     startTime: number,
     currentTime: number,
-    pending: Array<{name: null | string}>,
+    pending: PendingBoundaryNames,
   ) => void,
   onTransitionIncomplete?: (
     transitionName: string,
     startTime: number,
-    deletions: Array<{
-      type: string,
-      name?: string | null,
-      endTime: number,
-    }>,
+    deletions: TracedDeletions,
   ) => void,
   onTransitionComplete?: (
     transitionName: string,
@@ -343,17 +272,13 @@ export type TransitionTracingCallbacks = {
     marker: string,
     startTime: number,
     currentTime: number,
-    pending: Array<{name: null | string}>,
+    pending: PendingBoundaryNames,
   ) => void,
   onMarkerIncomplete?: (
     transitionName: string,
     marker: string,
     startTime: number,
-    deletions: Array<{
-      type: string,
-      name?: string | null,
-      endTime: number,
-    }>,
+    deletions: TracedDeletions,
   ) => void,
   onMarkerComplete?: (
     transitionName: string,
@@ -363,16 +288,12 @@ export type TransitionTracingCallbacks = {
   ) => void,
 };
 
-// The following fields are only used in transition tracing in Profile builds
+// Transition tracing, in profiling builds only.
 type TransitionTracingOnlyFiberRootProperties = {
   transitionCallbacks: null | TransitionTracingCallbacks,
   transitionLanes: LaneMap<Set<Transition> | null>,
-  // Transitions on the root can be represented as a bunch of tracing markers.
-  // Each entangled group of transitions can be treated as a tracing marker.
-  // It will have a set of pending suspense boundaries. These transitions
-  // are considered complete when the pending suspense boundaries set is
-  // empty. We can represent this as a Map of transitions to suspense
-  // boundary sets
+  // Each root transition with the tracing marker that holds its pending Suspense
+  // boundaries; the transition is complete when that set is empty.
   incompleteTransitions: Map<Transition, TracingMarkerInstance>,
 };
 
@@ -381,9 +302,7 @@ type ProfilerCommitHooksOnlyFiberRootProperties = {
   passiveEffectDuration: number,
 };
 
-// Exported FiberRoot type includes all properties,
-// To avoid requiring potentially error-prone :any casts throughout the project.
-// The types are defined separately within this file to ensure they stay in sync.
+// Holds the flag-gated properties too, so that no caller needs a cast.
 export type FiberRoot = {
   ...BaseFiberRootProperties,
   ...SuspenseCallbackOnlyFiberRootProperties,
@@ -394,6 +313,11 @@ export type FiberRoot = {
 
 type BasicStateAction<S> = (S => S) | S;
 type Dispatch<A> = A => void;
+type UseActionState = <S, P>(
+  action: (Awaited<S>, P) => S,
+  initialState: Awaited<S>,
+  permalink?: string,
+) => [Awaited<S>, (P) => void, boolean];
 
 export type Dispatcher = {
   use: <T>(Usable<T>) => T,
@@ -406,25 +330,16 @@ export type Dispatcher = {
   ): [S, Dispatch<A>],
   useContext<T>(context: ReactContext<T>): T,
   useRef<T>(initialValue: T): {current: T},
-  useEffect(
-    create: () => (() => void) | void,
-    deps: Array<mixed> | void | null,
-  ): void,
+  useEffect(create: EffectCreate, deps: Deps): void,
   useEffectEvent: <Args, F: (...Array<Args>) => mixed>(callback: F) => F,
-  useInsertionEffect(
-    create: () => (() => void) | void,
-    deps: Array<mixed> | void | null,
-  ): void,
-  useLayoutEffect(
-    create: () => (() => void) | void,
-    deps: Array<mixed> | void | null,
-  ): void,
-  useCallback<T>(callback: T, deps: Array<mixed> | void | null): T,
-  useMemo<T>(nextCreate: () => T, deps: Array<mixed> | void | null): T,
+  useInsertionEffect(create: EffectCreate, deps: Deps): void,
+  useLayoutEffect(create: EffectCreate, deps: Deps): void,
+  useCallback<T>(callback: T, deps: Deps): T,
+  useMemo<T>(nextCreate: () => T, deps: Deps): T,
   useImperativeHandle<T>(
     ref: {current: T | null} | ((inst: T | null) => mixed) | null | void,
     create: () => T,
-    deps: Array<mixed> | void | null,
+    deps: Deps,
   ): void,
   useDebugValue<T>(value: T, formatterFn: ?(value: T) => mixed): void,
   useDeferredValue<T>(value: T, initialValue?: T): T,
@@ -445,20 +360,12 @@ export type Dispatcher = {
     passthrough: S,
     reducer: ?(S, A) => S,
   ) => [S, (A) => void],
-  useFormState: <S, P>(
-    action: (Awaited<S>, P) => S,
-    initialState: Awaited<S>,
-    permalink?: string,
-  ) => [Awaited<S>, (P) => void, boolean],
-  useActionState: <S, P>(
-    action: (Awaited<S>, P) => S,
-    initialState: Awaited<S>,
-    permalink?: string,
-  ) => [Awaited<S>, (P) => void, boolean],
+  useFormState: UseActionState,
+  useActionState: UseActionState,
 };
 
-// Used by React.cache to notify the renderer when a unit of work is reused.
-// For example, this is used to track cached Ledger writes.
+// How React.cache tells the renderer that a unit of work was reused, which Flight uses to
+// track cached Ledger writes.
 export type UnitCacheHooks = {
   hit: (unit: mixed) => void,
   miss: <T>(
@@ -471,9 +378,9 @@ export type UnitCacheHooks = {
 export type AsyncDispatcher = {
   getCacheForType: <T>(resourceType: () => T) => T,
   cacheSignal: () => null | AbortSignal,
-  // Installed by Flight when the host supports async context.
+  // Set by Flight where the host has async context.
   units: null | UnitCacheHooks,
   addToLedger?: (ledger: Ledger<empty>, entry: mixed) => void,
-  // DEV-only
+  // DEV only.
   getOwner: () => null | Fiber | ReactComponentInfo | ComponentStackNode,
 };

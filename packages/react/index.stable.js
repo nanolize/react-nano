@@ -1,55 +1,10 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- *
- * @flow
- */
-
 export {
-  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,
-  __COMPILER_RUNTIME,
-  Activity,
-  Children,
-  Component,
-  Fragment,
-  Profiler,
-  PureComponent,
-  StrictMode,
-  Suspense,
-  ViewTransition,
-  addTransitionType,
-  cloneElement,
-  createContext,
-  createElement,
-  createRef,
-  use,
-  forwardRef,
-  isValidElement,
-  lazy,
-  memo,
-  cache,
-  cacheSignal,
-  unstable_useCacheRefresh,
-  startTransition,
-  useId,
-  useCallback,
-  useContext,
-  useDebugValue,
-  useDeferredValue,
-  useEffect,
-  useEffectEvent,
-  useImperativeHandle,
-  useInsertionEffect,
-  useLayoutEffect,
-  useMemo,
-  useReducer,
-  useOptimistic,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  useTransition,
-  useActionState,
-  version,
+  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, __COMPILER_RUNTIME,
+  Activity, Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense,
+  ViewTransition, addTransitionType, cache, cacheSignal, cloneElement, createContext,
+  createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition,
+  unstable_useCacheRefresh, use, useActionState, useCallback, useContext, useDebugValue,
+  useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle, useInsertionEffect,
+  useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore,
+  useTransition, version,
 } from './src/ReactClient';

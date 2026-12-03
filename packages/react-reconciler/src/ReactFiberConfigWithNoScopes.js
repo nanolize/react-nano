@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support React Scopes
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support React Scopes. ' +
@@ -18,6 +16,5 @@ function shim(...args: any): empty {
   );
 }
 
-// React Scopes (when unsupported)
-export const prepareScopeUpdate = shim;
-export const getInstanceFromScope = shim;
+export const prepareScopeUpdate = shim,
+  getInstanceFromScope = shim;

@@ -8,7 +8,6 @@
  */
 
 import type {ViewTransitionClass, ViewTransitionProps} from 'shared/ReactTypes';
-import type {FiberRoot} from './ReactInternalTypes';
 import type {ViewTransitionInstance, Instance} from './ReactFiberConfig';
 
 import {
@@ -17,76 +16,60 @@ import {
 } from './ReactFiberWorkLoop';
 
 export type ViewTransitionState = {
-  autoName: null | string, // the view-transition-name to use when an explicit one is not specified
-  paired: null | ViewTransitionState, // a temporary state during the commit phase if we have paired this with another instance
-  clones: null | Array<Instance>, // a temporary state during the apply gesture phase if we cloned this boundary
-  ref: null | ViewTransitionInstance, // the current ref instance. This can change through the lifetime of the instance.
+  // The generated view-transition-name, used when props give none.
+  autoName: null | string,
+  // Set during a commit that pairs this boundary with another one.
+  paired: null | ViewTransitionState,
+  // Set while a gesture is applied to a clone of this boundary.
+  clones: null | Array<Instance>,
+  ref: null | ViewTransitionInstance,
 };
 
-let globalClientIdCounter: number = 0;
+let autoNameCounter: number = 0;
 
+// Only valid during a commit: a generated name takes the committing root's prefix.
 export function getViewTransitionName(
   props: ViewTransitionProps,
   instance: ViewTransitionState,
 ): string {
-  if (props.name != null && props.name !== 'auto') {
-    return props.name;
+  const explicit = props.name;
+  if (explicit != null && explicit !== 'auto') {
+    return explicit;
   }
-  if (instance.autoName !== null) {
-    return instance.autoName;
+  if (instance.autoName === null) {
+    const root: any = getCommittingRoot();
+    instance.autoName =
+      '_' + root.identifierPrefix + 't_' + (autoNameCounter++).toString(32) + '_';
   }
-
-  // We assume we always call this in the commit phase.
-  const root = getCommittingRoot() as any as FiberRoot;
-  const identifierPrefix = root.identifierPrefix;
-  const globalClientId = globalClientIdCounter++;
-  const name =
-    '_' + identifierPrefix + 't_' + globalClientId.toString(32) + '_';
-  instance.autoName = name;
-  return name;
+  return instance.autoName;
 }
 
-function getClassNameByType(classByType: ?ViewTransitionClass): ?string {
-  if (classByType == null || typeof classByType === 'string') {
-    return classByType;
+function resolveClass(classes: ?ViewTransitionClass): ?string {
+  if (classes == null || typeof classes === 'string') {
+    return classes;
   }
-  let className: ?string = null;
-  const activeTypes = getPendingTransitionTypes();
-  if (activeTypes !== null) {
-    for (let i = 0; i < activeTypes.length; i++) {
-      const match = classByType[activeTypes[i]];
+  const types = getPendingTransitionTypes();
+  const matches = [];
+  if (types !== null) {
+    for (let i = 0; i < types.length; i++) {
+      const match = classes[types[i]];
+      if (match === 'none') {
+        // 'none' wins over every other matching type.
+        return match;
+      }
       if (match != null) {
-        if (match === 'none') {
-          // If anything matches "none" that takes precedence over any other
-          // type that also matches.
-          return 'none';
-        }
-        if (className == null) {
-          className = match;
-        } else {
-          className += ' ' + match;
-        }
+        matches.push(match);
       }
     }
   }
-  if (className == null) {
-    // We had no other matches. Match the default for this configuration.
-    return classByType.default;
-  }
-  return className;
+  return matches.length > 0 ? matches.join(' ') : classes.default;
 }
 
 export function getViewTransitionClassName(
   defaultClass: ?ViewTransitionClass,
   eventClass: ?ViewTransitionClass,
 ): ?string {
-  const className: ?string = getClassNameByType(defaultClass);
-  const eventClassName: ?string = getClassNameByType(eventClass);
-  if (eventClassName == null) {
-    return className === 'auto' ? null : className;
-  }
-  if (eventClassName === 'auto') {
-    return null;
-  }
-  return eventClassName;
+  const eventName = resolveClass(eventClass);
+  const name = eventName == null ? resolveClass(defaultClass) : eventName;
+  return name === 'auto' ? null : name;
 }

@@ -8,12 +8,9 @@
  */
 
 import type {FiberRoot} from './ReactInternalTypes';
-import type {RootState} from './ReactFiberRoot';
 
-// This is imported by the event replaying implementation in React DOM. It's
-// in a separate file to break a circular dependency between the renderer and
-// the reconciler.
+// Kept in a file of its own: the DOM event replaying code imports it, and
+// importing the reconciler from there would be circular.
 export function isRootDehydrated(root: FiberRoot): boolean {
-  const currentState: RootState = root.current.memoizedState;
-  return currentState.isDehydrated;
+  return root.current.memoizedState.isDehydrated;
 }

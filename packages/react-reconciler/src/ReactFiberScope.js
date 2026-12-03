@@ -24,162 +24,82 @@ import {isFiberSuspenseAndTimedOut} from './ReactFiberTreeReflection';
 import {HostComponent, ScopeComponent, ContextProvider} from './ReactWorkTags';
 import {enableScopeAPI} from 'shared/ReactFeatureFlags';
 
-function getSuspenseFallbackChild(fiber: Fiber): Fiber | null {
-  return ((fiber.child as any as Fiber).sibling as any as Fiber).child;
-}
+const STOP = 1;
+const SKIP_CHILDREN = 2;
 
-const emptyObject = {};
-
-function collectScopedNodes(
-  node: Fiber,
-  fn: ReactScopeQuery,
-  scopedNodes: Array<any>,
-): void {
-  if (enableScopeAPI) {
-    if (node.tag === HostComponent) {
-      const {type, memoizedProps, stateNode} = node;
-      const instance = getPublicInstance(stateNode);
-      if (
-        // $FlowFixMe[invalid-compare]
-        instance !== null &&
-        fn(type, memoizedProps || emptyObject, instance) === true
-      ) {
-        scopedNodes.push(instance);
+// Depth-first over `first`, its siblings and what is below them; of a timed-out
+// Suspense boundary it takes the fallback, not the hidden content. Returns true
+// when a visit returned STOP.
+function walk(first: Fiber | null, visit: Fiber => void | number): boolean {
+  for (let node = first; node !== null; node = node.sibling) {
+    const verdict = visit(node);
+    if (verdict === STOP) {
+      return true;
+    }
+    if (verdict !== SKIP_CHILDREN) {
+      const child = isFiberSuspenseAndTimedOut(node)
+        ? (node.child as any).sibling.child
+        : node.child;
+      if (walk(child, visit)) {
+        return true;
       }
     }
-    let child = node.child;
-
-    if (isFiberSuspenseAndTimedOut(node)) {
-      child = getSuspenseFallbackChild(node);
-    }
-    if (child !== null) {
-      collectScopedNodesFromChildren(child, fn, scopedNodes);
-    }
   }
+  return false;
 }
 
-function collectFirstScopedNode(
-  node: Fiber,
-  fn: ReactScopeQuery,
-): null | Object {
-  if (enableScopeAPI) {
-    if (node.tag === HostComponent) {
-      const {type, memoizedProps, stateNode} = node;
-      const instance = getPublicInstance(stateNode);
-      // $FlowFixMe[invalid-compare]
-      if (instance !== null && fn(type, memoizedProps, instance) === true) {
-        return instance;
-      }
-    }
-    let child = node.child;
-
-    if (isFiberSuspenseAndTimedOut(node)) {
-      child = getSuspenseFallbackChild(node);
-    }
-    if (child !== null) {
-      return collectFirstScopedNodeFromChildren(child, fn);
-    }
-  }
-  return null;
-}
-
-function collectScopedNodesFromChildren(
-  startingChild: Fiber,
-  fn: ReactScopeQuery,
-  scopedNodes: Array<any>,
-): void {
-  let child: null | Fiber = startingChild;
-  while (child !== null) {
-    collectScopedNodes(child, fn, scopedNodes);
-    child = child.sibling;
-  }
-}
-
-function collectFirstScopedNodeFromChildren(
-  startingChild: Fiber,
-  fn: ReactScopeQuery,
-): Object | null {
-  let child: null | Fiber = startingChild;
-  while (child !== null) {
-    const scopedNode = collectFirstScopedNode(child, fn);
-    if (scopedNode !== null) {
-      return scopedNode;
-    }
-    child = child.sibling;
-  }
-  return null;
-}
-
-function collectNearestContextValues<T>(
-  node: Fiber,
-  context: ReactContext<T>,
-  childContextValues: Array<T>,
-): void {
-  if (node.tag === ContextProvider && node.type === context) {
-    const contextValue = node.memoizedProps.value;
-    childContextValues.push(contextValue);
-  } else {
-    let child = node.child;
-
-    if (isFiberSuspenseAndTimedOut(node)) {
-      child = getSuspenseFallbackChild(node);
-    }
-    if (child !== null) {
-      collectNearestChildContextValues(child, context, childContextValues);
-    }
-  }
-}
-
-function collectNearestChildContextValues<T>(
-  startingChild: Fiber | null,
-  context: ReactContext<T>,
-  childContextValues: Array<T>,
-): void {
-  let child = startingChild;
-  while (child !== null) {
-    collectNearestContextValues(child, context, childContextValues);
-    child = child.sibling;
-  }
+function scopeChild(scope: ReactScopeInstance): void | Fiber | null {
+  const fiber = getInstanceFromScope(scope);
+  return fiber === null ? undefined : fiber.child;
 }
 
 function DO_NOT_USE_queryAllNodes(
   this: $FlowFixMe,
   fn: ReactScopeQuery,
 ): null | Array<Object> {
-  const currentFiber = getInstanceFromScope(this);
-  // $FlowFixMe[invalid-compare]
-  if (currentFiber === null) {
-    return null;
+  const child = scopeChild(this);
+  const found: Array<any> = [];
+  if (enableScopeAPI && child != null) {
+    walk(child, node => {
+      if (node.tag === HostComponent) {
+        const instance = getPublicInstance(node.stateNode);
+        if (
+          instance !== null &&
+          fn(node.type, node.memoizedProps || {}, instance) === true
+        ) {
+          found.push(instance);
+        }
+      }
+    });
   }
-  const child = currentFiber.child;
-  const scopedNodes: Array<any> = [];
-  // $FlowFixMe[invalid-compare]
-  if (child !== null) {
-    collectScopedNodesFromChildren(child, fn, scopedNodes);
-  }
-  return scopedNodes.length === 0 ? null : scopedNodes;
+  return found.length > 0 ? found : null;
 }
 
 function DO_NOT_USE_queryFirstNode(
   this: $FlowFixMe,
   fn: ReactScopeQuery,
 ): null | Object {
-  const currentFiber = getInstanceFromScope(this);
-  // $FlowFixMe[invalid-compare]
-  if (currentFiber === null) {
-    return null;
+  const child = scopeChild(this);
+  let first = null;
+  if (enableScopeAPI && child != null) {
+    walk(child, node => {
+      if (node.tag === HostComponent) {
+        const instance = getPublicInstance(node.stateNode);
+        if (
+          instance !== null &&
+          fn(node.type, node.memoizedProps, instance) === true
+        ) {
+          first = instance;
+          return STOP;
+        }
+      }
+    });
   }
-  const child = currentFiber.child;
-  // $FlowFixMe[invalid-compare]
-  if (child !== null) {
-    return collectFirstScopedNodeFromChildren(child, fn);
-  }
-  return null;
+  return first;
 }
 
 function containsNode(this: $FlowFixMe, node: Object): boolean {
-  let fiber = getInstanceFromNode(node);
-  while (fiber !== null) {
+  for (let fiber = getInstanceFromNode(node); fiber !== null; ) {
     if (fiber.tag === ScopeComponent && fiber.stateNode === this) {
       return true;
     }
@@ -188,22 +108,22 @@ function containsNode(this: $FlowFixMe, node: Object): boolean {
   return false;
 }
 
+// The values of the nearest providers of `context` below the scope.
 function getChildContextValues<T>(
   this: $FlowFixMe,
   context: ReactContext<T>,
 ): Array<T> {
-  const currentFiber = getInstanceFromScope(this);
-  // $FlowFixMe[invalid-compare]
-  if (currentFiber === null) {
-    return [];
+  const child = scopeChild(this);
+  const values: Array<T> = [];
+  if (child != null) {
+    walk(child, node => {
+      if (node.tag === ContextProvider && node.type === context) {
+        values.push(node.memoizedProps.value);
+        return SKIP_CHILDREN;
+      }
+    });
   }
-  const child = currentFiber.child;
-  const childContextValues: Array<T> = [];
-  // $FlowFixMe[invalid-compare]
-  if (child !== null) {
-    collectNearestChildContextValues(child, context, childContextValues);
-  }
-  return childContextValues;
+  return values;
 }
 
 export function createScopeInstance(): ReactScopeInstance {

@@ -7,6 +7,4 @@
  * @flow
  */
 
-'use strict';
-
 export * from './src/ReactReconcilerConstants';

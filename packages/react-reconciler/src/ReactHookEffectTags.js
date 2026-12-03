@@ -9,12 +9,10 @@
 
 export type HookFlags = number;
 
-export const NoFlags = /*   */ 0b0000;
-
-// Represents whether effect should fire.
-export const HasEffect = /* */ 0b0001;
-
-// Represents the phase in which the effect (not the clean-up) fires.
-export const Insertion = /* */ 0b0010;
-export const Layout = /*    */ 0b0100;
-export const Passive = /*   */ 0b1000;
+export const NoFlags = 0,
+  // The effect has to fire.
+  HasEffect = 1,
+  // The phase in which the effect (not its cleanup) fires.
+  Insertion = 2,
+  Layout = 4,
+  Passive = 8;

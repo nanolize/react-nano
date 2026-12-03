@@ -19,25 +19,16 @@ import type {
 export function createPortal(
   children: ReactNodeList,
   containerInfo: any,
-  // TODO: figure out the API for cross-renderer implementation.
   implementation: any,
-  key: ?string | ReactOptimisticKey = null,
+  key: void | null | string | ReactOptimisticKey = null,
 ): ReactPortal {
-  let resolvedKey;
-  if (key == null) {
-    resolvedKey = null;
-  } else if (key === REACT_OPTIMISTIC_KEY) {
-    resolvedKey = REACT_OPTIMISTIC_KEY;
-  } else {
-    if (__DEV__) {
-      checkKeyStringCoercion(key);
-    }
-    resolvedKey = '' + key;
+  const isStringKey = key != null && key !== REACT_OPTIMISTIC_KEY;
+  if (__DEV__ && isStringKey) {
+    checkKeyStringCoercion(key);
   }
   return {
-    // This tag allow us to uniquely identify this as a React Portal
     $$typeof: REACT_PORTAL_TYPE,
-    key: resolvedKey,
+    key: isStringKey ? '' + key : key == null ? null : key,
     children,
     containerInfo,
     implementation,

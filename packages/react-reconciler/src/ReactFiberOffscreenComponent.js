@@ -16,28 +16,14 @@ import type {RetryQueue} from './ReactFiberSuspenseComponent';
 
 type OffscreenMode = 'hidden' | 'unstable-defer-without-hiding' | 'visible';
 
-export type LegacyHiddenProps = {
-  mode?: OffscreenMode | null | void,
-  children?: ReactNodeList,
-};
-
 export type OffscreenProps = {
-  // TODO: Pick an API before exposing the Offscreen type. I've chosen an enum
-  // for now, since we might have multiple variants. For example, hiding the
-  // content without changing the layout.
-  //
-  // Default mode is visible. Kind of a weird default for a component
-  // called "Offscreen." Possible alt: <Visibility />?
   mode?: OffscreenMode | null | void,
   children?: ReactNodeList,
 };
+export type LegacyHiddenProps = OffscreenProps;
 
-// We use the existence of the state object as an indicator that the component
-// is hidden.
+// The component is hidden exactly while it has a state object.
 export type OffscreenState = {
-  // TODO: This doesn't do anything, yet. It's always NoLanes. But eventually it
-  // will represent the pending work that must be included in the render in
-  // order to unhide the component.
   baseLanes: Lanes,
   cachePool: SpawnedCachePool | null,
 };
@@ -48,13 +34,12 @@ export type OffscreenQueue = {
   retryQueue: RetryQueue | null,
 };
 
-type OffscreenVisibility = number;
-
-export const OffscreenVisible = /*                     */ 0b001;
-export const OffscreenPassiveEffectsConnected = /*     */ 0b010;
+// Bits of OffscreenInstance._visibility.
+export const OffscreenVisible = 1;
+export const OffscreenPassiveEffectsConnected = 2;
 
 export type OffscreenInstance = {
-  _visibility: OffscreenVisibility,
+  _visibility: number,
   _pendingMarkers: Set<TracingMarkerInstance> | null,
   _transitions: Set<Transition> | null,
   _retryCache: WeakSet<Wakeable> | Set<Wakeable> | null,

@@ -7,9 +7,7 @@
  * @flow
  */
 
-// Renderers that don't support view transitions
-// can re-export everything from this module.
-
+// A renderer without this feature re-exports this module from its host config.
 function shim(...args: any): empty {
   throw new Error(
     'The current renderer does not support view transitions. ' +
@@ -18,24 +16,24 @@ function shim(...args: any): empty {
   );
 }
 
-// View Transitions (when unsupported)
-export const applyViewTransitionName = shim;
-export const restoreViewTransitionName = shim;
-export const cancelViewTransitionName = shim;
-export const cancelRootViewTransitionName = shim;
-export const restoreRootViewTransitionName = shim;
-export const cloneRootViewTransitionContainer = shim;
-export const removeRootViewTransitionClone = shim;
 export type InstanceMeasurement = any;
-export const measureInstance = shim;
-export const measureClonedInstance = shim;
-export const wasInstanceInViewport = shim;
-export const hasInstanceChanged = shim;
-export const hasInstanceAffectedParent = shim;
-export const startViewTransition = shim;
 export type RunningViewTransition = any;
-export const startGestureTransition = shim;
-export const stopViewTransition = shim;
-export const addViewTransitionFinishedListener = shim;
 export type ViewTransitionInstance = any;
-export const createViewTransitionInstance = shim;
+
+export const applyViewTransitionName = shim,
+  restoreViewTransitionName = shim,
+  cancelViewTransitionName = shim,
+  cancelRootViewTransitionName = shim,
+  restoreRootViewTransitionName = shim,
+  cloneRootViewTransitionContainer = shim,
+  removeRootViewTransitionClone = shim,
+  measureInstance = shim,
+  measureClonedInstance = shim,
+  wasInstanceInViewport = shim,
+  hasInstanceChanged = shim,
+  hasInstanceAffectedParent = shim,
+  startViewTransition = shim,
+  startGestureTransition = shim,
+  stopViewTransition = shim,
+  addViewTransitionFinishedListener = shim,
+  createViewTransitionInstance = shim;

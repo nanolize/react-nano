@@ -1,78 +1,28 @@
-/**
- * Copyright (c) Meta Platforms, Inc. and affiliates.
- *
- * This source code is licensed under the MIT license found in the
- * LICENSE file in the root directory of this source tree.
- * @flow
- */
-
-import type {Fiber} from 'react-reconciler/src/ReactInternalTypes';
-import type {Props} from '../client/ReactFiberConfigDOM';
-
 import {getFiberCurrentPropsFromNode} from '../client/ReactDOMComponentTree';
 
-function isInteractive(tag: string): boolean {
-  return (
-    tag === 'button' ||
-    tag === 'input' ||
-    tag === 'select' ||
-    tag === 'textarea'
-  );
-}
+// A disabled interactive element gets none of these.
+const mouseListenerNames = new Set([
+  'onClick', 'onClickCapture', 'onDoubleClick', 'onDoubleClickCapture', 'onMouseDown',
+  'onMouseDownCapture', 'onMouseMove', 'onMouseMoveCapture', 'onMouseUp', 'onMouseUpCapture',
+  'onMouseEnter',
+]);
+const interactiveTags = new Set(['button', 'input', 'select', 'textarea']);
 
-function shouldPreventMouseEvent(
-  name: string,
-  type: string,
-  props: Props,
-): boolean {
-  switch (name) {
-    case 'onClick':
-    case 'onClickCapture':
-    case 'onDoubleClick':
-    case 'onDoubleClickCapture':
-    case 'onMouseDown':
-    case 'onMouseDownCapture':
-    case 'onMouseMove':
-    case 'onMouseMoveCapture':
-    case 'onMouseUp':
-    case 'onMouseUpCapture':
-    case 'onMouseEnter':
-      return !!(props.disabled && isInteractive(type));
-    default:
-      return false;
-  }
-}
-
-/**
- * @param {object} inst The instance, which is the source of events.
- * @param {string} registrationName Name of listener (e.g. `onClick`).
- * @return {?function} The stored callback.
- */
-export default function getListener(
-  inst: Fiber,
-  registrationName: string,
-): Function | null {
+// null while the fiber is still work in progress (no node, or no props on the node yet).
+export default function getListener(inst, registrationName) {
   const stateNode = inst.stateNode;
-  if (stateNode === null) {
-    // Work in progress (ex: onload events in incremental mode).
-    return null;
-  }
-  const props = getFiberCurrentPropsFromNode(stateNode);
+  const props = stateNode === null ? null : getFiberCurrentPropsFromNode(stateNode);
   if (props === null) {
-    // Work in progress.
     return null;
   }
-  // $FlowFixMe[invalid-computed-prop]
   const listener = props[registrationName];
-  if (shouldPreventMouseEvent(registrationName, inst.type, props)) {
+  if (mouseListenerNames.has(registrationName) && props.disabled && interactiveTags.has(inst.type)) {
     return null;
   }
-
   if (listener && typeof listener !== 'function') {
     throw new Error(
       `Expected \`${registrationName}\` listener to be a function, instead got a value of \`${typeof listener}\` type.`,
     );
   }
-
   return listener;
 }

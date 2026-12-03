@@ -29,47 +29,24 @@ import {
   supportsTestSelectors,
 } from './ReactFiberConfig';
 
-let COMPONENT_TYPE: symbol | number = 0b000;
-let HAS_PSEUDO_CLASS_TYPE: symbol | number = 0b001;
-let ROLE_TYPE: symbol | number = 0b010;
-let TEST_NAME_TYPE: symbol | number = 0b011;
-let TEXT_TYPE: symbol | number = 0b100;
-
-if (typeof Symbol === 'function' && Symbol.for) {
-  const symbolFor = Symbol.for;
-  COMPONENT_TYPE = symbolFor('selector.component');
-  HAS_PSEUDO_CLASS_TYPE = symbolFor('selector.has_pseudo_class');
-  ROLE_TYPE = symbolFor('selector.role');
-  TEST_NAME_TYPE = symbolFor('selector.test_id');
-  TEXT_TYPE = symbolFor('selector.text');
-}
-
 type Type = symbol | number;
 
-type ComponentSelector = {
-  $$typeof: Type,
-  value: component(),
-};
+const hasSymbolFor = typeof Symbol === 'function' && Symbol.for;
+const selectorType = (name: string, fallback: number): Type =>
+  hasSymbolFor ? Symbol.for('selector.' + name) : fallback;
 
-type HasPseudoClassSelector = {
-  $$typeof: Type,
-  value: Array<Selector>,
-};
+const COMPONENT_TYPE = selectorType('component', 0);
+const HAS_PSEUDO_CLASS_TYPE = selectorType('has_pseudo_class', 1);
+const ROLE_TYPE = selectorType('role', 2);
+const TEST_NAME_TYPE = selectorType('test_id', 3);
+const TEXT_TYPE = selectorType('text', 4);
 
-type RoleSelector = {
-  $$typeof: Type,
-  value: string,
-};
-
-type TextSelector = {
-  $$typeof: Type,
-  value: string,
-};
-
-type TestNameSelector = {
-  $$typeof: Type,
-  value: string,
-};
+type ComponentSelector = {$$typeof: Type, value: component()};
+type HasPseudoClassSelector = {$$typeof: Type, value: Array<Selector>};
+type StringSelector = {$$typeof: Type, value: string};
+type RoleSelector = StringSelector;
+type TextSelector = StringSelector;
+type TestNameSelector = StringSelector;
 
 type Selector =
   | ComponentSelector
@@ -78,337 +55,6 @@ type Selector =
   | TextSelector
   | TestNameSelector;
 
-export function createComponentSelector(
-  component: component(),
-): ComponentSelector {
-  return {
-    $$typeof: COMPONENT_TYPE,
-    value: component,
-  };
-}
-
-export function createHasPseudoClassSelector(
-  selectors: Array<Selector>,
-): HasPseudoClassSelector {
-  return {
-    $$typeof: HAS_PSEUDO_CLASS_TYPE,
-    value: selectors,
-  };
-}
-
-export function createRoleSelector(role: string): RoleSelector {
-  return {
-    $$typeof: ROLE_TYPE,
-    value: role,
-  };
-}
-
-export function createTextSelector(text: string): TextSelector {
-  return {
-    $$typeof: TEXT_TYPE,
-    value: text,
-  };
-}
-
-export function createTestNameSelector(id: string): TestNameSelector {
-  return {
-    $$typeof: TEST_NAME_TYPE,
-    value: id,
-  };
-}
-
-function findFiberRootForHostRoot(hostRoot: Instance): Fiber {
-  const maybeFiber = getInstanceFromNode(hostRoot as any);
-  if (maybeFiber != null) {
-    if (typeof maybeFiber.memoizedProps['data-testname'] !== 'string') {
-      throw new Error(
-        'Invalid host root specified. Should be either a React container or a node with a testname attribute.',
-      );
-    }
-
-    return maybeFiber as any as Fiber;
-  } else {
-    const fiberRoot = findFiberRoot(hostRoot);
-
-    // $FlowFixMe[invalid-compare]
-    if (fiberRoot === null) {
-      throw new Error(
-        'Could not find React container within specified host subtree.',
-      );
-    }
-
-    // The Flow type for FiberRoot is a little funky.
-    // createFiberRoot() cheats this by treating the root as :any and adding stateNode lazily.
-    return (fiberRoot as any).stateNode.current as Fiber;
-  }
-}
-
-function matchSelector(fiber: Fiber, selector: Selector): boolean {
-  const tag = fiber.tag;
-  switch (selector.$$typeof) {
-    case COMPONENT_TYPE:
-      if (fiber.type === selector.value) {
-        return true;
-      }
-      break;
-    case HAS_PSEUDO_CLASS_TYPE:
-      return hasMatchingPaths(
-        fiber,
-        (selector as any as HasPseudoClassSelector).value,
-      );
-    case ROLE_TYPE:
-      if (
-        tag === HostComponent ||
-        tag === HostHoistable ||
-        tag === HostSingleton
-      ) {
-        const node = fiber.stateNode;
-        if (
-          matchAccessibilityRole(node, (selector as any as RoleSelector).value)
-        ) {
-          return true;
-        }
-      }
-      break;
-    case TEXT_TYPE:
-      if (
-        tag === HostComponent ||
-        tag === HostText ||
-        tag === HostHoistable ||
-        tag === HostSingleton
-      ) {
-        const textContent = getTextContent(fiber);
-        // $FlowFixMe[invalid-compare]
-        if (
-          // $FlowFixMe[invalid-compare]
-          textContent !== null &&
-          textContent.indexOf((selector as any as TextSelector).value) >= 0
-        ) {
-          return true;
-        }
-      }
-      break;
-    case TEST_NAME_TYPE:
-      if (
-        tag === HostComponent ||
-        tag === HostHoistable ||
-        tag === HostSingleton
-      ) {
-        const dataTestID = fiber.memoizedProps['data-testname'];
-        if (
-          typeof dataTestID === 'string' &&
-          dataTestID.toLowerCase() ===
-            (selector as any as TestNameSelector).value.toLowerCase()
-        ) {
-          return true;
-        }
-      }
-      break;
-    default:
-      throw new Error('Invalid selector type specified.');
-  }
-
-  return false;
-}
-
-function selectorToString(selector: Selector): string | null {
-  switch (selector.$$typeof) {
-    case COMPONENT_TYPE:
-      const displayName = getComponentNameFromType(selector.value) || 'Unknown';
-      return `<${displayName}>`;
-    case HAS_PSEUDO_CLASS_TYPE:
-      return `:has(${selectorToString(selector) || ''})`;
-    case ROLE_TYPE:
-      return `[role="${(selector as any as RoleSelector).value}"]`;
-    case TEXT_TYPE:
-      return `"${(selector as any as TextSelector).value}"`;
-    case TEST_NAME_TYPE:
-      return `[data-testname="${(selector as any as TestNameSelector).value}"]`;
-    default:
-      throw new Error('Invalid selector type specified.');
-  }
-}
-
-function findPaths(root: Fiber, selectors: Array<Selector>): Array<Fiber> {
-  const matchingFibers: Array<Fiber> = [];
-
-  const stack = [root, 0];
-  let index = 0;
-  while (index < stack.length) {
-    const fiber = stack[index++] as any as Fiber;
-    const tag = fiber.tag;
-    let selectorIndex = stack[index++] as any as number;
-    let selector = selectors[selectorIndex];
-
-    if (
-      (tag === HostComponent ||
-        tag === HostHoistable ||
-        tag === HostSingleton) &&
-      isHiddenSubtree(fiber)
-    ) {
-      continue;
-    } else {
-      while (selector != null && matchSelector(fiber, selector)) {
-        selectorIndex++;
-        selector = selectors[selectorIndex];
-      }
-    }
-
-    if (selectorIndex === selectors.length) {
-      matchingFibers.push(fiber);
-    } else {
-      let child = fiber.child;
-      while (child !== null) {
-        stack.push(child, selectorIndex);
-        child = child.sibling;
-      }
-    }
-  }
-
-  return matchingFibers;
-}
-
-// Same as findPaths but with eager bailout on first match
-function hasMatchingPaths(root: Fiber, selectors: Array<Selector>): boolean {
-  const stack = [root, 0];
-  let index = 0;
-  while (index < stack.length) {
-    const fiber = stack[index++] as any as Fiber;
-    const tag = fiber.tag;
-    let selectorIndex = stack[index++] as any as number;
-    let selector = selectors[selectorIndex];
-
-    if (
-      (tag === HostComponent ||
-        tag === HostHoistable ||
-        tag === HostSingleton) &&
-      isHiddenSubtree(fiber)
-    ) {
-      continue;
-    } else {
-      while (selector != null && matchSelector(fiber, selector)) {
-        selectorIndex++;
-        selector = selectors[selectorIndex];
-      }
-    }
-
-    if (selectorIndex === selectors.length) {
-      return true;
-    } else {
-      let child = fiber.child;
-      while (child !== null) {
-        stack.push(child, selectorIndex);
-        child = child.sibling;
-      }
-    }
-  }
-
-  return false;
-}
-
-export function findAllNodes(
-  hostRoot: Instance,
-  selectors: Array<Selector>,
-): Array<Instance> {
-  if (!supportsTestSelectors) {
-    throw new Error('Test selector API is not supported by this renderer.');
-  }
-
-  const root = findFiberRootForHostRoot(hostRoot);
-  const matchingFibers = findPaths(root, selectors);
-
-  const instanceRoots: Array<Instance> = [];
-
-  const stack = Array.from(matchingFibers);
-  let index = 0;
-  while (index < stack.length) {
-    const node = stack[index++] as any as Fiber;
-    const tag = node.tag;
-    if (
-      tag === HostComponent ||
-      tag === HostHoistable ||
-      tag === HostSingleton
-    ) {
-      if (isHiddenSubtree(node)) {
-        continue;
-      }
-      instanceRoots.push(node.stateNode);
-    } else {
-      let child = node.child;
-      while (child !== null) {
-        stack.push(child);
-        child = child.sibling;
-      }
-    }
-  }
-
-  return instanceRoots;
-}
-
-export function getFindAllNodesFailureDescription(
-  hostRoot: Instance,
-  selectors: Array<Selector>,
-): string | null {
-  if (!supportsTestSelectors) {
-    throw new Error('Test selector API is not supported by this renderer.');
-  }
-
-  const root = findFiberRootForHostRoot(hostRoot);
-
-  let maxSelectorIndex: number = 0;
-  const matchedNames = [];
-
-  // The logic of this loop should be kept in sync with findPaths()
-  const stack = [root, 0];
-  let index = 0;
-  while (index < stack.length) {
-    const fiber = stack[index++] as any as Fiber;
-    const tag = fiber.tag;
-    let selectorIndex = stack[index++] as any as number;
-    const selector = selectors[selectorIndex];
-
-    if (
-      (tag === HostComponent ||
-        tag === HostHoistable ||
-        tag === HostSingleton) &&
-      isHiddenSubtree(fiber)
-    ) {
-      continue;
-    } else if (matchSelector(fiber, selector)) {
-      matchedNames.push(selectorToString(selector));
-      selectorIndex++;
-
-      if (selectorIndex > maxSelectorIndex) {
-        maxSelectorIndex = selectorIndex;
-      }
-    }
-
-    if (selectorIndex < selectors.length) {
-      let child = fiber.child;
-      while (child !== null) {
-        stack.push(child, selectorIndex);
-        child = child.sibling;
-      }
-    }
-  }
-
-  if (maxSelectorIndex < selectors.length) {
-    const unmatchedNames = [];
-    for (let i = maxSelectorIndex; i < selectors.length; i++) {
-      unmatchedNames.push(selectorToString(selectors[i]));
-    }
-
-    return (
-      'findAllNodes was able to match part of the selector:\n' +
-      `  ${matchedNames.join(' > ')}\n\n` +
-      'No matching component was found for:\n' +
-      `  ${unmatchedNames.join(' > ')}`
-    );
-  }
-
-  return null;
-}
-
 export type BoundingRect = {
   x: number,
   y: number,
@@ -416,132 +62,308 @@ export type BoundingRect = {
   height: number,
 };
 
+export type IntersectionObserverOptions = Object;
+
+export type ObserveVisibleRectsCallback = (
+  intersections: Array<{ratio: number, rect: BoundingRect}>,
+) => void;
+
+export function createComponentSelector(
+  component: component(),
+): ComponentSelector {
+  return {$$typeof: COMPONENT_TYPE, value: component};
+}
+
+export function createHasPseudoClassSelector(
+  selectors: Array<Selector>,
+): HasPseudoClassSelector {
+  return {$$typeof: HAS_PSEUDO_CLASS_TYPE, value: selectors};
+}
+
+export function createRoleSelector(role: string): RoleSelector {
+  return {$$typeof: ROLE_TYPE, value: role};
+}
+
+export function createTextSelector(text: string): TextSelector {
+  return {$$typeof: TEXT_TYPE, value: text};
+}
+
+export function createTestNameSelector(id: string): TestNameSelector {
+  return {$$typeof: TEST_NAME_TYPE, value: id};
+}
+
+function assertSupported() {
+  if (!supportsTestSelectors) {
+    throw new Error('Test selector API is not supported by this renderer.');
+  }
+}
+
+// The fiber to search from: the root fiber of a container, or the fiber of a host node that
+// has a data-testname.
+function findFiberRootForHostRoot(hostRoot: Instance): Fiber {
+  const fiber = getInstanceFromNode(hostRoot as any);
+  if (fiber != null) {
+    if (typeof fiber.memoizedProps['data-testname'] !== 'string') {
+      throw new Error(
+        'Invalid host root specified. Should be either a React container or a node with a testname attribute.',
+      );
+    }
+    return fiber as any;
+  }
+  const fiberRoot = findFiberRoot(hostRoot);
+  if (fiberRoot === null) {
+    throw new Error(
+      'Could not find React container within specified host subtree.',
+    );
+  }
+  return (fiberRoot as any).stateNode.current;
+}
+
+const isHostElement = (fiber: Fiber): boolean =>
+  fiber.tag === HostComponent ||
+  fiber.tag === HostHoistable ||
+  fiber.tag === HostSingleton;
+
+function pushChildren(queue: Array<any>, fiber: Fiber, extra?: number): void {
+  for (let child = fiber.child; child !== null; child = child.sibling) {
+    if (extra === undefined) {
+      queue.push(child);
+    } else {
+      queue.push(child, extra);
+    }
+  }
+}
+
+function matchSelector(fiber: Fiber, selector: Selector): boolean {
+  const type = selector.$$typeof;
+  const value: any = selector.value;
+  switch (type) {
+    case COMPONENT_TYPE:
+      return fiber.type === value;
+    case HAS_PSEUDO_CLASS_TYPE:
+      return findPaths(fiber, value, true).length > 0;
+    case ROLE_TYPE:
+      return (
+        isHostElement(fiber) && !!matchAccessibilityRole(fiber.stateNode, value)
+      );
+    case TEXT_TYPE: {
+      if (isHostElement(fiber) || fiber.tag === HostText) {
+        const text = getTextContent(fiber);
+        return text !== null && text.indexOf(value) >= 0;
+      }
+      return false;
+    }
+    case TEST_NAME_TYPE: {
+      if (isHostElement(fiber)) {
+        const testName = fiber.memoizedProps['data-testname'];
+        return (
+          typeof testName === 'string' &&
+          testName.toLowerCase() === value.toLowerCase()
+        );
+      }
+      return false;
+    }
+    default:
+      throw new Error('Invalid selector type specified.');
+  }
+}
+
+function selectorToString(selector: Selector): string | null {
+  const type = selector.$$typeof;
+  const value: any = selector.value;
+  switch (type) {
+    case COMPONENT_TYPE:
+      return `<${getComponentNameFromType(value) || 'Unknown'}>`;
+    case HAS_PSEUDO_CLASS_TYPE:
+      // Describes the selector itself and not its value, as the original does, so this
+      // never returns: it overflows the stack.
+      return `:has(${selectorToString(selector) || ''})`;
+    case ROLE_TYPE:
+      return `[role="${value}"]`;
+    case TEXT_TYPE:
+      return `"${value}"`;
+    case TEST_NAME_TYPE:
+      return `[data-testname="${value}"]`;
+    default:
+      throw new Error('Invalid selector type specified.');
+  }
+}
+
+// The topmost fibers at or below root, in breadth-first order, at which a chain of fibers
+// from root down has matched all selectors in order (one fiber may match several in a row).
+// Hidden host subtrees are left out. With firstOnly, stops at the first one.
+function findPaths(
+  root: Fiber,
+  selectors: Array<Selector>,
+  firstOnly?: boolean,
+): Array<Fiber> {
+  const found: Array<Fiber> = [];
+  // Pairs of a fiber and the number of selectors matched above it.
+  const queue: Array<any> = [root, 0];
+  for (let i = 0; i < queue.length; i += 2) {
+    const fiber: Fiber = queue[i];
+    let matched: number = queue[i + 1];
+    if (isHostElement(fiber) && isHiddenSubtree(fiber)) {
+      continue;
+    }
+    while (
+      selectors[matched] != null &&
+      matchSelector(fiber, selectors[matched])
+    ) {
+      matched++;
+    }
+    if (matched !== selectors.length) {
+      pushChildren(queue, fiber, matched);
+    } else if (firstOnly) {
+      return [fiber];
+    } else {
+      found.push(fiber);
+    }
+  }
+  return found;
+}
+
+export function findAllNodes(
+  hostRoot: Instance,
+  selectors: Array<Selector>,
+): Array<Instance> {
+  assertSupported();
+  const queue = findPaths(findFiberRootForHostRoot(hostRoot), selectors);
+  const instances: Array<Instance> = [];
+  for (let i = 0; i < queue.length; i++) {
+    const fiber = queue[i];
+    if (!isHostElement(fiber)) {
+      pushChildren(queue, fiber);
+    } else if (!isHiddenSubtree(fiber)) {
+      instances.push(fiber.stateNode);
+    }
+  }
+  return instances;
+}
+
+export function getFindAllNodesFailureDescription(
+  hostRoot: Instance,
+  selectors: Array<Selector>,
+): string | null {
+  assertSupported();
+  const root = findFiberRootForHostRoot(hostRoot);
+
+  let maxMatched: number = 0;
+  const matchedNames = [];
+  // Unlike findPaths, a fiber here matches at most one selector.
+  const queue: Array<any> = [root, 0];
+  for (let i = 0; i < queue.length; i += 2) {
+    const fiber: Fiber = queue[i];
+    let matched: number = queue[i + 1];
+    const selector = selectors[matched];
+    if (isHostElement(fiber) && isHiddenSubtree(fiber)) {
+      continue;
+    }
+    if (matchSelector(fiber, selector)) {
+      matchedNames.push(selectorToString(selector));
+      matched++;
+      if (matched > maxMatched) {
+        maxMatched = matched;
+      }
+    }
+    if (matched < selectors.length) {
+      pushChildren(queue, fiber, matched);
+    }
+  }
+
+  if (maxMatched >= selectors.length) {
+    return null;
+  }
+  const unmatchedNames = selectors.slice(maxMatched).map(selectorToString);
+  return (
+    'findAllNodes was able to match part of the selector:\n' +
+    `  ${matchedNames.join(' > ')}\n\n` +
+    'No matching component was found for:\n' +
+    `  ${unmatchedNames.join(' > ')}`
+  );
+}
+
+// Whether both rects have the same extent on the cross axis and touch or overlap along the
+// main axis (`pos` with its `size`). If so, `other` is grown along it to take in `target`.
+function mergeAligned(
+  target: any,
+  other: any,
+  pos: 'x' | 'y',
+  size: 'width' | 'height',
+  crossPos: 'x' | 'y',
+  crossSize: 'width' | 'height',
+): boolean {
+  const targetStart = target[pos];
+  const targetEnd = targetStart + target[size];
+  const otherStart = other[pos];
+  const otherEnd = otherStart + other[size];
+  if (
+    target[crossPos] !== other[crossPos] ||
+    target[crossSize] !== other[crossSize] ||
+    otherEnd < targetStart ||
+    otherStart > targetEnd
+  ) {
+    return false;
+  }
+  if (otherStart > targetStart) {
+    other[size] += otherStart - targetStart;
+    other[pos] = targetStart;
+  }
+  if (otherEnd < targetEnd) {
+    other[size] = targetEnd - otherStart;
+  }
+  return true;
+}
+
 export function findBoundingRects(
   hostRoot: Instance,
   selectors: Array<Selector>,
 ): Array<BoundingRect> {
-  if (!supportsTestSelectors) {
-    throw new Error('Test selector API is not supported by this renderer.');
-  }
+  assertSupported();
+  const rects: Array<BoundingRect> = findAllNodes(hostRoot, selectors).map(
+    instance => getBoundingRect(instance),
+  );
 
-  const instanceRoots = findAllNodes(hostRoot, selectors);
-
-  const boundingRects: Array<BoundingRect> = [];
-  for (let i = 0; i < instanceRoots.length; i++) {
-    boundingRects.push(getBoundingRect(instanceRoots[i]));
-  }
-
-  for (let i = boundingRects.length - 1; i > 0; i--) {
-    const targetRect = boundingRects[i];
-    const targetLeft = targetRect.x;
-    const targetRight = targetLeft + targetRect.width;
-    const targetTop = targetRect.y;
-    const targetBottom = targetTop + targetRect.height;
-
+  // From the last rect back, drop each one that an earlier rect contains or can be grown
+  // to cover.
+  for (let i = rects.length - 1; i > 0; i--) {
+    const target = rects[i];
     for (let j = i - 1; j >= 0; j--) {
-      if (i !== j) {
-        const otherRect = boundingRects[j];
-        const otherLeft = otherRect.x;
-        const otherRight = otherLeft + otherRect.width;
-        const otherTop = otherRect.y;
-        const otherBottom = otherTop + otherRect.height;
-
-        // Merging all rects to the minimums set would be complicated,
-        // but we can handle the most common cases:
-        // 1. completely overlapping rects
-        // 2. adjacent rects that are the same width or height (e.g. items in a list)
-        //
-        // Even given the above constraints,
-        // we still won't end up with the fewest possible rects without doing multiple passes,
-        // but it's good enough for this purpose.
-
-        if (
-          targetLeft >= otherLeft &&
-          targetTop >= otherTop &&
-          targetRight <= otherRight &&
-          targetBottom <= otherBottom
-        ) {
-          // Complete overlapping rects; remove the inner one.
-          boundingRects.splice(i, 1);
-          break;
-        } else if (
-          targetLeft === otherLeft &&
-          targetRect.width === otherRect.width &&
-          !(otherBottom < targetTop) &&
-          !(otherTop > targetBottom)
-        ) {
-          // Adjacent vertical rects; merge them.
-          if (otherTop > targetTop) {
-            otherRect.height += otherTop - targetTop;
-            otherRect.y = targetTop;
-          }
-          if (otherBottom < targetBottom) {
-            otherRect.height = targetBottom - otherTop;
-          }
-
-          boundingRects.splice(i, 1);
-          break;
-        } else if (
-          targetTop === otherTop &&
-          targetRect.height === otherRect.height &&
-          !(otherRight < targetLeft) &&
-          !(otherLeft > targetRight)
-        ) {
-          // Adjacent horizontal rects; merge them.
-          if (otherLeft > targetLeft) {
-            otherRect.width += otherLeft - targetLeft;
-            otherRect.x = targetLeft;
-          }
-          if (otherRight < targetRight) {
-            otherRect.width = targetRight - otherLeft;
-          }
-
-          boundingRects.splice(i, 1);
-          break;
-        }
+      const other = rects[j];
+      const isContained =
+        target.x >= other.x &&
+        target.y >= other.y &&
+        target.x + target.width <= other.x + other.width &&
+        target.y + target.height <= other.y + other.height;
+      if (
+        isContained ||
+        mergeAligned(target, other, 'y', 'height', 'x', 'width') ||
+        mergeAligned(target, other, 'x', 'width', 'y', 'height')
+      ) {
+        rects.splice(i, 1);
+        break;
       }
     }
   }
-
-  return boundingRects;
+  return rects;
 }
 
 export function focusWithin(
   hostRoot: Instance,
   selectors: Array<Selector>,
 ): boolean {
-  if (!supportsTestSelectors) {
-    throw new Error('Test selector API is not supported by this renderer.');
-  }
-
-  const root = findFiberRootForHostRoot(hostRoot);
-  const matchingFibers = findPaths(root, selectors);
-
-  const stack = Array.from(matchingFibers);
-  let index = 0;
-  while (index < stack.length) {
-    const fiber = stack[index++] as any as Fiber;
-    const tag = fiber.tag;
+  assertSupported();
+  const queue = findPaths(findFiberRootForHostRoot(hostRoot), selectors);
+  for (let i = 0; i < queue.length; i++) {
+    const fiber = queue[i];
     if (isHiddenSubtree(fiber)) {
       continue;
     }
-    if (
-      tag === HostComponent ||
-      tag === HostHoistable ||
-      tag === HostSingleton
-    ) {
-      const node = fiber.stateNode;
-      if (setFocusIfFocusable(node)) {
-        return true;
-      }
+    if (isHostElement(fiber) && setFocusIfFocusable(fiber.stateNode)) {
+      return true;
     }
-    let child = fiber.child;
-    while (child !== null) {
-      stack.push(child);
-      child = child.sibling;
-    }
+    pushChildren(queue, fiber);
   }
-
   return false;
 }
 
@@ -553,58 +375,43 @@ export function onCommitRoot(): void {
   }
 }
 
-export type IntersectionObserverOptions = Object;
-
-export type ObserveVisibleRectsCallback = (
-  intersections: Array<{ratio: number, rect: BoundingRect}>,
-) => void;
-
+// Observes the nodes that match now, and after every commit the ones that match then.
 export function observeVisibleRects(
   hostRoot: Instance,
   selectors: Array<Selector>,
   callback: (intersections: Array<{ratio: number, rect: BoundingRect}>) => void,
   options?: IntersectionObserverOptions,
 ): {disconnect: () => void} {
-  if (!supportsTestSelectors) {
-    throw new Error('Test selector API is not supported by this renderer.');
-  }
-
-  const instanceRoots = findAllNodes(hostRoot, selectors);
-
+  assertSupported();
+  const initialNodes = findAllNodes(hostRoot, selectors);
   const {disconnect, observe, unobserve} = setupIntersectionObserver(
-    instanceRoots,
+    initialNodes,
     callback,
     options,
   );
 
-  // When React mutates the host environment, we may need to change what we're listening to.
+  // Always compares with the nodes that matched at first, not at the commit before.
   const commitHook = () => {
-    const nextInstanceRoots = findAllNodes(hostRoot, selectors);
-
-    instanceRoots.forEach(target => {
-      if (nextInstanceRoots.indexOf(target) < 0) {
-        unobserve(target);
+    const nextNodes = findAllNodes(hostRoot, selectors);
+    initialNodes.forEach(node => {
+      if (nextNodes.indexOf(node) < 0) {
+        unobserve(node);
       }
     });
-
-    nextInstanceRoots.forEach(target => {
-      if (instanceRoots.indexOf(target) < 0) {
-        observe(target);
+    nextNodes.forEach(node => {
+      if (initialNodes.indexOf(node) < 0) {
+        observe(node);
       }
     });
   };
-
   commitHooks.push(commitHook);
 
   return {
     disconnect: () => {
-      // Stop listening for React mutations:
       const index = commitHooks.indexOf(commitHook);
       if (index >= 0) {
         commitHooks.splice(index, 1);
       }
-
-      // Disconnect the host observer:
       disconnect();
     },
   };
