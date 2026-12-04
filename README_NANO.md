@@ -1,13 +1,13 @@
 # react-nano
 
-[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/)
+[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/)
 [![Upstream](https://img.shields.io/badge/upstream-facebook%2Freact%40edae846a-050607?style=flat&labelColor=16181B)](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9)
 [![Source Tokens](https://img.shields.io/badge/source_tokens-%E2%88%9285.6%25-76B900?style=flat&labelColor=050607)](#2-size--scope-breakdown)
 [![Behavior Checks](https://img.shields.io/badge/behavior_checks-52%2F52_pass-76B900?style=flat&labelColor=050607)](#3-verification--benchmarks)
 [![License](https://img.shields.io/badge/license-MIT-4C7614?style=flat&labelColor=050607)](LICENSE)
-[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/results/react/)
+[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/results/react/)
 
-A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9) at commit `edae846a` — **85.6% fewer source tokens** excluding files kept verbatim (`2,592,196 → 372,833` tokens), rewriting **254 files (+2 new modules)** across all **6 core runtime packages** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) for **−39.4%** fewer tokens (**−39.5%** fewer lines) inside the rewritten runtime itself, and passing all **52 / 52 frozen behavior check groups**.
+A [*nanolize*](https://nvlabs.github.io/nanolize/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9) at commit `edae846a` — **85.6% fewer source tokens** excluding files kept verbatim (`2,592,196 → 372,833` tokens), rewriting **254 files (+2 new modules)** across all **6 core runtime packages** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) for **−39.4%** fewer tokens (**−39.5%** fewer lines) inside the rewritten runtime itself, and passing all **52 / 52 frozen behavior check groups**.
 
 > The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff ad5667f2 54ac3831` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
@@ -28,7 +28,7 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`f
 | **Unselected Subsystems Dropped** | `999` non-test source files (`277,339` lines · `1,977,034` tokens) |
 | **Behavior Checks** | **52 / 52 passed** (frozen behavior check groups verified on original before rewrite) |
 | **Run Cost & Wall Time** | `$464.25` · `9h 29min` *(excluding one cancelled attempt)* |
-| **Interactive Demo** | [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) |
+| **Interactive Demo** | [nvlabs.github.io/nanolize/results/react/](https://nvlabs.github.io/nanolize/results/react/) |
 
 ---
 
@@ -75,7 +75,7 @@ Measured across non-test source files using *nanolize*'s `cl100k_base` source-to
 
 ### 3.2 Project-Page Demo
 
-The interactive report at [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) displays the headline `−85.6%` / `52 / 52` metrics for this rewrite alongside measurements made after delivery on the code of this repository against base commit `edae846a`: a side-by-side browser app bundled on each tree's own build of `react`, `react-dom` and `scheduler` (identical DOM after each of `27` actions); a `yarn test` replay of every test file of the packages in this repository (`319` files, `6,826` cases: `6,564` give the original's result as delivered and `6,815` once the left-out `dom-event-testing-library`, `react-cache` and `scripts/eslint-rules` are put back; the other `11` cases test `scheduler/unstable_post_task`, an entry the rewritten scheduler does not have); and `6 / 6` install, Rollup build and load steps (development, production, `react-server`), with every loaded entry exporting the original's names.
+The interactive report at [nvlabs.github.io/nanolize/results/react/](https://nvlabs.github.io/nanolize/results/react/) displays the headline `−85.6%` / `52 / 52` metrics for this rewrite alongside measurements made after delivery on the code of this repository against base commit `edae846a`: a side-by-side browser app bundled on each tree's own build of `react`, `react-dom` and `scheduler` (identical DOM after each of `27` actions); a `yarn test` replay of every test file of the packages in this repository (`319` files, `6,826` cases: `6,564` give the original's result as delivered and `6,815` once the left-out `dom-event-testing-library`, `react-cache` and `scripts/eslint-rules` are put back; the other `11` cases test `scheduler/unstable_post_task`, an entry the rewritten scheduler does not have); and `6 / 6` install, Rollup build and load steps (development, production, `react-server`), with every loaded entry exporting the original's names.
 
 ---
 
@@ -146,9 +146,9 @@ yarn test packages/react-reconciler/src/__tests__/ReactHooksWithNoopRenderer-tes
 
 ## 7. About *nanolize*, License & Citation
 
-[*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
+[*nanolize*](https://nvlabs.github.io/nanolize/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
 
-- **Project Page**: [nanolize.github.io/nanolize-project-page/](https://nanolize.github.io/nanolize-project-page/)
+- **Project Page**: [nvlabs.github.io/nanolize/](https://nvlabs.github.io/nanolize/)
 - **Documentation**: [ggeeyyi.github.io/nanolize-docs/](https://ggeeyyi.github.io/nanolize-docs/)
 - **Organization**: [github.com/nanolize](https://github.com/nanolize)
 
