@@ -9,7 +9,7 @@
 
 A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9) at commit `edae846a` — **68.5% fewer source tokens** across the repository (non-test source lines reduced **−68.5%** from `445,812 → 140,209`), rewriting **254 files (+2 new modules)** across all **6 core runtime packages** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) for **−39.5%** fewer lines inside the rewritten runtime itself, and passing all **52 / 52 frozen behavior check groups**.
 
-> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff HEAD~1 HEAD`.
+> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff ad5667f2 54ac3831` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
 ---
 
@@ -73,9 +73,9 @@ Measured across non-test source files (`.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, `.c
 | **Source token reduction** | **−68.5%** | Combined source-token reduction across the repository (kept-verbatim files counted on both sides; `−39.5%` line reduction inside the 6 rewritten core packages) |
 | **Run cost & wall time** | `$464.25` · `9h 29min` | End-to-end *nanolize* rewrite run (excluding one cancelled attempt) |
 
-### 3.2 Companion Project-Page Demo
+### 3.2 Project-Page Demo
 
-The interactive report at [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) displays the headline `−68.5%` / `52 / 52` metrics for this rewrite alongside a side-by-side interactive browser app demo and full 312-file / 6,625-case `yarn test` replay (plus 6/6 Rollup dev/prod/server build checks) from a companion `packages/react`-only run on the same base commit `edae846a`.
+The interactive report at [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) displays the headline `−68.5%` / `52 / 52` metrics for this rewrite alongside measurements made after delivery on the code of this repository against base commit `edae846a`: a side-by-side browser app bundled on each tree's own build of `react`, `react-dom` and `scheduler` (identical DOM after each of `27` actions); a `yarn test` replay of every test file of the packages in this repository (`319` files, `6,826` cases: `6,564` give the original's result as delivered and `6,815` once the left-out `dom-event-testing-library`, `react-cache` and `scripts/eslint-rules` are put back; the other `11` cases test `scheduler/unstable_post_task`, an entry the rewritten scheduler does not have); and `6 / 6` install, Rollup build and load steps (development, production, `react-server`), with every loaded entry exporting the original's names.
 
 ---
 
@@ -140,7 +140,7 @@ yarn test packages/react-reconciler/src/__tests__/ReactHooksWithNoopRenderer-tes
 - **Core runtime rewritten across 6 packages (`254` modified + `2` added)**: `packages/react-reconciler`, `packages/react-dom-bindings`, `packages/shared`, `packages/react`, `packages/react-dom`, and `packages/scheduler` were streamlined from `82,619 → 50,013` lines (**−39.5%**), introducing `packages/scheduler/src/SchedulerCore.js` (`356` lines) and `packages/react/src/ReactWrapperDisplayName.js` (`19` lines).
 - **Unselected packages & repo tooling trimmed (`1,294` files removed)**: React DevTools, React Compiler source & Rust crates, `eslint-plugin-react-hooks` source, auxiliary packages (`react-is`, `react-cache`, `react-debug-tools`, `dom-event-testing-library`, `use-subscription`, `react-suspense-test-utils`), `.github/`, `flow-typed/`, release/benchmark scripts, and non-functional repo configs were dropped.
 - **Preserved documentation**: Upstream [`README.md`](README.md) is kept at the repository root with a top notice linking here, and [`LICENSE`](LICENSE) is preserved verbatim.
-- **Inspecting exact changes**: Commit 1 (`HEAD~1`) is the unmodified upstream snapshot at `edae846a`; Commit 2 (`HEAD`) applies the nanolized rewrite and documentation.
+- **Inspecting exact changes**: Commit 1 (`ad5667f2`) is the unmodified upstream snapshot at `edae846a`; Commit 2 (`54ac3831`) applies the nanolized rewrite and documentation. Later commits change this document only.
 
 ---
 
