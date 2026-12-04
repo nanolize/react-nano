@@ -1,6 +1,6 @@
 > [!IMPORTANT]
 > **This repository is a [*nanolized*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9)** (`edae846a`).
-> **−68.5% source tokens** (selected core runtime rewrite; `445,812 → 140,209` non-test source lines) · **254 files rewritten + 2 added** across 6 core packages (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) · **52 / 52 frozen behavior checks pass**
+> **−85.6% source tokens** excluding files kept verbatim (`2,592,196 → 372,833` tokens; **−39.4%** within the 6 rewritten core packages) · **254 files rewritten + 2 added** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) · **52 / 52 frozen behavior checks pass**
 >
 > 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nanolize.github.io/nanolize-project-page/results/react/)**.
 > The original upstream README is preserved below.

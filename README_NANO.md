@@ -2,12 +2,12 @@
 
 [![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/)
 [![Upstream](https://img.shields.io/badge/upstream-facebook%2Freact%40edae846a-050607?style=flat&labelColor=16181B)](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9)
-[![Source Tokens](https://img.shields.io/badge/source_tokens-%E2%88%9268.5%25-76B900?style=flat&labelColor=050607)](#2-size--scope-breakdown)
+[![Source Tokens](https://img.shields.io/badge/source_tokens-%E2%88%9285.6%25-76B900?style=flat&labelColor=050607)](#2-size--scope-breakdown)
 [![Behavior Checks](https://img.shields.io/badge/behavior_checks-52%2F52_pass-76B900?style=flat&labelColor=050607)](#3-verification--benchmarks)
 [![License](https://img.shields.io/badge/license-MIT-4C7614?style=flat&labelColor=050607)](LICENSE)
 [![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/results/react/)
 
-A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9) at commit `edae846a` — **68.5% fewer source tokens** across the repository (non-test source lines reduced **−68.5%** from `445,812 → 140,209`), rewriting **254 files (+2 new modules)** across all **6 core runtime packages** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) for **−39.5%** fewer lines inside the rewritten runtime itself, and passing all **52 / 52 frozen behavior check groups**.
+A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`facebook/react`](https://github.com/facebook/react/tree/edae846a9a17442c00429f2b15375afbfa0376c9) at commit `edae846a` — **85.6% fewer source tokens** excluding files kept verbatim (`2,592,196 → 372,833` tokens), rewriting **254 files (+2 new modules)** across all **6 core runtime packages** (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`) for **−39.4%** fewer tokens (**−39.5%** fewer lines) inside the rewritten runtime itself, and passing all **52 / 52 frozen behavior check groups**.
 
 > The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff ad5667f2 54ac3831` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
@@ -22,10 +22,10 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`f
 | **License** | MIT License ([`LICENSE`](LICENSE)) |
 | **Domain / Language** | Web UI library & Fiber reconciler runtime · JavaScript (Flow) |
 | **Scope** | `Selected` — 6 core runtime packages rewritten (`react`, `react-dom`, `react-dom-bindings`, `react-reconciler`, `scheduler`, `shared`); supporting server/Flight/renderer/build packages kept verbatim; DevTools, React Compiler source, ESLint plugin, and auxiliary packages dropped |
-| **Source Code Size Δ** | **−68.5%** source tokens (combining rewriting and feature selection, with kept-verbatim files counted on both sides; excluding tests) |
-| **Non-Test Source Lines** | `445,812 → 140,209` lines (**−68.5%**) across `1,793 → 901` non-test source files |
-| **Rewritten Core Runtime** | `254` modified + `2` added files across 6 packages · `82,619 → 50,013` lines (**−39.5%**, `−32,606` lines) |
-| **Kept Verbatim (Source)** | `645` non-test source files (`90,196` lines, byte-identical to upstream) |
+| **Source Size (excl. kept verbatim)** | `2,592,196 → 372,833` tokens (**−85.6%**, 14.38% retained; combines core rewrite and feature selection; excluding tests) |
+| **Rewritten Core Runtime** | `254` modified + `2` added files across 6 packages · `615,162 → 372,833` tokens (**−39.4%**) · `82,619 → 50,013` lines (**−39.5%**, `−32,606` lines) |
+| **Kept Verbatim (Source)** | `656` non-test source files (`90,739` lines · `657,220` tokens, byte-identical to upstream) |
+| **Unselected Subsystems Dropped** | `999` non-test source files (`277,339` lines · `1,977,034` tokens) |
 | **Behavior Checks** | **52 / 52 passed** (frozen behavior check groups verified on original before rewrite) |
 | **Run Cost & Wall Time** | `$464.25` · `9h 29min` *(excluding one cancelled attempt)* |
 | **Interactive Demo** | [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) |
@@ -34,20 +34,20 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`f
 
 ## 2. Size & Scope Breakdown
 
-Measured across non-test source files (`.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, `.cjs`, `.rs`; excluding `__tests__/`, `__mocks__/`, `fixtures/`, and `*.test.*`). As reported in the *nanolize* evaluation, source-token Δ (`−68.5%`) counts files kept verbatim on both sides and reflects the combined reduction from rewriting the 6 core runtime packages and dropping unselected subsystems:
+Measured across non-test source files using *nanolize*'s `cl100k_base` source-token policy (excluding tests, fixtures, verifier configs, documentation, and binary assets, and excluding files kept verbatim from both numerator and denominator):
 
-| Category | Files (Orig → Nano) | Lines (Orig → Nano) | Line Change |
-|---|---:|---:|---:|
-| **Rewritten: `packages/react-reconciler`** | 86 → 86 | 50,077 → 32,171 | **−35.8%** |
-| **Rewritten: `packages/react-dom-bindings`** | 74 → 74 | 22,164 → 12,207 | **−44.9%** |
-| **Rewritten: `packages/react`** *(+`ReactWrapperDisplayName.js`)* | 31 → 32 | 4,044 → 2,073 | **−48.7%** |
-| **Rewritten: `packages/shared`** | 36 → 36 | 3,176 → 1,738 | **−45.3%** |
-| **Rewritten: `packages/react-dom`** | 19 → 19 | 1,509 → 896 | **−40.6%** |
-| **Rewritten: `packages/scheduler`** *(+`SchedulerCore.js`)* | 8 → 9 | 1,649 → 928 | **−43.7%** |
-| **Rewritten core subtotal (6 packages)** | **254 → 256** | **82,619 → 50,013** | **−39.5%** |
-| **Kept verbatim (non-test source)** | 645 → 645 | 90,196 → 90,196 | 0.0% |
-| **Unselected subsystems dropped** | 894 → 0 | 272,997 → 0 | −100.0% |
-| **Total non-test source** | **1,793 → 901** | **445,812 → 140,209** | **−68.5%** *(−68.5% tokens)* |
+| Category | Files (Orig → Nano) | Lines (Orig → Nano) | Tokens (Orig → Nano) | Token Change |
+|---|---:|---:|---:|---:|
+| **Rewritten: `packages/react-reconciler`** | 86 → 86 | 50,077 → 32,171 | 380,126 → 234,357 | **−38.3%** |
+| **Rewritten: `packages/react-dom-bindings`** | 74 → 74 | 22,164 → 12,207 | 160,360 → 94,084 | **−41.3%** |
+| **Rewritten: `packages/react`** *(+`ReactWrapperDisplayName.js`)* | 31 → 32 | 4,044 → 2,073 | 29,034 → 16,450 | **−43.3%** |
+| **Rewritten: `packages/shared`** | 36 → 36 | 3,176 → 1,738 | 23,199 → 14,041 | **−39.5%** |
+| **Rewritten: `packages/react-dom`** | 19 → 19 | 1,509 → 896 | 11,526 → 7,553 | **−34.5%** |
+| **Rewritten: `packages/scheduler`** *(+`SchedulerCore.js`)* | 8 → 9 | 1,649 → 928 | 10,917 → 6,348 | **−41.9%** |
+| **Rewritten core subtotal (6 packages)** | **254 → 256** | **82,619 → 50,013** | **615,162 → 372,833** | **−39.4%** |
+| **Unselected subsystems dropped** | 999 → 0 | 277,339 → 0 | 1,977,034 → 0 | −100.0% |
+| **Source excl. kept verbatim** *(headline metric)* | **1,253 → 256** | **359,958 → 50,013** | **2,592,196 → 372,833** | **−85.6%** |
+| **Kept verbatim** *(unchanged bytes)* | 656 → 656 | 90,739 → 90,739 | 657,220 → 657,220 | 0.0% |
 
 ### Rewritten Core Runtime Packages (`254` modified + `2` added)
 
@@ -58,7 +58,7 @@ Measured across non-test source files (`.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, `.c
 - **`packages/react-dom` (`19` files, `−613` lines)**: Client/root APIs, DOM entrypoints, npm CJS/ESM shims, and profiling/testing exports.
 - **`packages/scheduler` (`8` modified + `1` added, `−721` lines)**: Consolidated priority-queue scheduling logic into `packages/scheduler/src/SchedulerCore.js` (`356` lines) shared by the live and mock scheduler entrypoints.
 
-**What was kept verbatim (`645` non-test source files, `90,196` lines):**
+**What was kept verbatim (`656` non-test source files, `90,739` lines, `657,220` tokens):**
 - Supporting server/Flight/renderer packages required by React's test suite and Rollup build (`react-server`, `react-client`, `react-server-dom-{webpack,turbopack,parcel,esm,unbundled}`, `react-noop-renderer`, `use-sync-external-store`, `internal-test-utils`, `react-art`, `react-flight-server-fb`, `react-markup`, `react-native-renderer`, `react-refresh`, `react-test-renderer`, `jest-react`), plus build/test harnesses (`scripts/jest/`, `scripts/rollup/`, `scripts/babel/`, `scripts/error-codes/`, `scripts/shared/`) and untouched files within the 6 core packages.
 
 ---
@@ -70,12 +70,12 @@ Measured across non-test source files (`.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, `.c
 | Verification Track | Result | Notes |
 |---|---|---|
 | **Frozen behavior checks** | **52 / 52 pass** | Frozen on upstream `facebook/react@edae846a` before rewriting; all 52 check groups pass on the delivered nano repository |
-| **Source token reduction** | **−68.5%** | Combined source-token reduction across the repository (kept-verbatim files counted on both sides; `−39.5%` line reduction inside the 6 rewritten core packages) |
+| **Source token reduction** | **−85.6%** | Source tokens excluding kept-verbatim files (`2,592,196 → 372,833`; `−39.4%` tokens / `−39.5%` lines within the 6 rewritten core packages; `−68.3%` if kept-verbatim files are counted on both sides) |
 | **Run cost & wall time** | `$464.25` · `9h 29min` | End-to-end *nanolize* rewrite run (excluding one cancelled attempt) |
 
 ### 3.2 Project-Page Demo
 
-The interactive report at [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) displays the headline `−68.5%` / `52 / 52` metrics for this rewrite alongside measurements made after delivery on the code of this repository against base commit `edae846a`: a side-by-side browser app bundled on each tree's own build of `react`, `react-dom` and `scheduler` (identical DOM after each of `27` actions); a `yarn test` replay of every test file of the packages in this repository (`319` files, `6,826` cases: `6,564` give the original's result as delivered and `6,815` once the left-out `dom-event-testing-library`, `react-cache` and `scripts/eslint-rules` are put back; the other `11` cases test `scheduler/unstable_post_task`, an entry the rewritten scheduler does not have); and `6 / 6` install, Rollup build and load steps (development, production, `react-server`), with every loaded entry exporting the original's names.
+The interactive report at [nanolize.github.io/nanolize-project-page/results/react/](https://nanolize.github.io/nanolize-project-page/results/react/) displays the headline `−85.6%` / `52 / 52` metrics for this rewrite alongside measurements made after delivery on the code of this repository against base commit `edae846a`: a side-by-side browser app bundled on each tree's own build of `react`, `react-dom` and `scheduler` (identical DOM after each of `27` actions); a `yarn test` replay of every test file of the packages in this repository (`319` files, `6,826` cases: `6,564` give the original's result as delivered and `6,815` once the left-out `dom-event-testing-library`, `react-cache` and `scripts/eslint-rules` are put back; the other `11` cases test `scheduler/unstable_post_task`, an entry the rewritten scheduler does not have); and `6 / 6` install, Rollup build and load steps (development, production, `react-server`), with every loaded entry exporting the original's names.
 
 ---
 
