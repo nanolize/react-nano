@@ -27,7 +27,7 @@ A [*nanolize*](https://nvlabs.github.io/nanolize/) rewrite of [`facebook/react`]
 | **Kept Verbatim (Source)** | `656` non-test source files (`90,739` lines · `657,220` tokens, byte-identical to upstream) |
 | **Unselected Subsystems Dropped** | `999` non-test source files (`277,339` lines · `1,977,034` tokens) |
 | **Behavior Checks** | **52 / 52 passed** (frozen behavior check groups verified on original before rewrite) |
-| **Run Cost & Wall Time** | `$464.25` · `9h 29min` *(excluding one cancelled attempt)* |
+| **Rewrite cost and wall time** | `$464.25` · `9h 29min` (excludes one cancelled attempt) |
 | **Interactive Demo** | [nvlabs.github.io/nanolize/results/react/](https://nvlabs.github.io/nanolize/results/react/) |
 
 ---
@@ -71,7 +71,6 @@ Measured across non-test source files using *nanolize*'s `cl100k_base` source-to
 |---|---|---|
 | **Frozen behavior checks** | **52 / 52 pass** | Frozen on upstream `facebook/react@edae846a` before rewriting; all 52 check groups pass on the delivered nano repository |
 | **Source token reduction** | **−85.6%** | Source tokens excluding kept-verbatim files (`2,592,196 → 372,833`; `−39.4%` tokens / `−39.5%` lines within the 6 rewritten core packages; `−68.3%` if kept-verbatim files are counted on both sides) |
-| **Run cost & wall time** | `$464.25` · `9h 29min` | End-to-end *nanolize* rewrite run (excluding one cancelled attempt) |
 
 ### 3.2 Project-Page Demo
 
